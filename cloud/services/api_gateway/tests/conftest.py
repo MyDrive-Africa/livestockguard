@@ -106,6 +106,28 @@ async def override_get_current_user():
     }
 
 
+# The positions hypertable has no ORM model (routers query it with raw SQL), so
+# create_all() skips it. SQLite stand-in for migrations/001_initial_schema.sql;
+# the PostGIS `location` column is plain text here.
+_POSITIONS_DDL = """
+CREATE TABLE IF NOT EXISTS positions (
+    time TIMESTAMP NOT NULL,
+    device_id VARCHAR(36) NOT NULL,
+    animal_id VARCHAR(36),
+    location TEXT,
+    latitude DOUBLE PRECISION NOT NULL,
+    longitude DOUBLE PRECISION NOT NULL,
+    altitude REAL,
+    hdop REAL,
+    speed REAL,
+    heading REAL,
+    battery_mv INTEGER,
+    temperature_c REAL,
+    signal_rssi INTEGER
+)
+"""
+
+
 # ─── Fixtures ─────────────────────────────────────────
 
 @pytest_asyncio.fixture(autouse=True)
@@ -113,8 +135,10 @@ async def setup_database():
     """Create all tables before each test, drop after."""
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.exec_driver_sql(_POSITIONS_DDL)
     yield
     async with test_engine.begin() as conn:
+        await conn.exec_driver_sql("DROP TABLE IF EXISTS positions")
         await conn.run_sync(Base.metadata.drop_all)
 
 
