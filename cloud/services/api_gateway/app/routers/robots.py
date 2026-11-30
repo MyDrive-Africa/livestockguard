@@ -18,7 +18,8 @@ Endpoints:
     GET  /                    List robots (optionally by farm)
     GET  /{serial}            Get one robot + its current job
     GET  /{serial}/telemetry  Recent telemetry trail for a robot
-    POST /{serial}/command    Manual override (move_to | return_home | stop | patrol)
+    POST /{serial}/command    Manual override (move_to | return_home | stop | patrol);
+                              takes the robot out of the formation until Patrol
     GET  /herding/jobs        Active/recent herding jobs
     GET  /herding/status      Containment summary (robots/jobs) for a farm
     POST /herding/stop-all    Emergency stop: halt the whole fleet on a farm
@@ -31,6 +32,7 @@ from typing import List, Optional
 from uuid import UUID
 
 import paho.mqtt.publish as mqtt_publish
+import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
@@ -44,6 +46,13 @@ router = APIRouter()
 MQTT_HOST = os.environ.get("MQTT_HOST", os.environ.get("MQTT_BROKER", "localhost"))
 MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
 COMMAND_TTL_SEC = int(os.environ.get("HERDING_COMMAND_TTL_SEC", "60"))
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+# Manual override: while this key exists the herding orchestrator leaves the robot
+# alone. Must match HERDING_MANUAL_HOLD_KEY in the orchestrator.
+MANUAL_HOLD_KEY = os.environ.get("HERDING_MANUAL_HOLD_KEY", "herding:manual:{serial}")
+# How long a Send here / Return / Shepherd order keeps the robot out of the
+# formation before it rejoins on its own. Stop holds until Patrol.
+MANUAL_HOLD_SEC = int(os.environ.get("HERDING_MANUAL_HOLD_SEC", "1800"))
 
 VALID_MODELS = {"humanoid", "wheeled", "quadruped"}
 # Manual override commands an operator may issue.
@@ -186,6 +195,39 @@ def _publish_command(serial: str, payload: dict) -> bool:
         return False
 
 
+async def _set_manual_hold(serials: list[str], command: str) -> bool:
+    """Record (or clear) operator control of robots for the herding orchestrator.
+
+    - ``patrol``: clear the hold, the robot rejoins the autonomous formation.
+    - ``stop``: hold with no expiry, so an emergency stop is never undone by the
+      autopilot.
+    - anything else: hold for MANUAL_HOLD_SEC.
+
+    Best-effort: if Redis is down the command is still sent, and the orchestrator
+    treats the robot as autonomous. Returns True if Redis was updated.
+    """
+    if not serials:
+        return True
+    client = aioredis.from_url(REDIS_URL, socket_connect_timeout=1.0, socket_timeout=1.0)
+    try:
+        keys = [MANUAL_HOLD_KEY.format(serial=s) for s in serials]
+        if command == "patrol":
+            await client.delete(*keys)
+        else:
+            async with client.pipeline(transaction=False) as pipe:
+                for key in keys:
+                    if command == "stop":
+                        pipe.set(key, command)
+                    else:
+                        pipe.set(key, command, ex=MANUAL_HOLD_SEC)
+                await pipe.execute()
+        return True
+    except Exception:
+        return False
+    finally:
+        await client.aclose()
+
+
 # ─── Robot Registration & Read ───────────────────────────────────────────────
 
 
@@ -319,6 +361,8 @@ async def stop_all(
         r.status = "idle"
     await db.commit()
 
+    # Keep the whole fleet stopped until an operator presses Patrol.
+    await _set_manual_hold([r.serial_number for r in robots], "stop")
     return {"farm_id": str(farm_id), "robots": len(robots), "commands_published": published}
 
 
@@ -410,4 +454,5 @@ async def command_robot(
         payload["deterrent"] = "audio_high" if req.command == "shepherd" else "audio_low"
 
     published = _publish_command(serial, payload)
+    await _set_manual_hold([serial], req.command)
     return RobotCommandResponse(accepted=True, serial=serial, command=req.command, published=published)

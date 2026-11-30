@@ -171,3 +171,67 @@ def _merge_clusters(targets: list[HerdingTarget], radius_m: float) -> list[Herdi
             )
         result.append(lead)
     return result
+
+
+# ─── Surround formation ──────────────────────────────────────────────────────
+
+
+@dataclass
+class Formation:
+    """Ring of stations around the herd for robots that have no herding job."""
+
+    center_lat: float
+    center_lon: float
+    radius_m: float
+    stations: list[tuple[float, float]]  # (lat, lon), evenly spaced around the ring
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def plan_formation(
+    animals: list[AnimalState],
+    results: dict[str, ContainmentResult],
+    robot_count: int,
+    standoff_m: float = 15.0,
+    min_radius_m: float = 30.0,
+    spread_percentile: float = 0.9,
+) -> Formation | None:
+    """Place ``robot_count`` stations evenly on a ring around the herd.
+
+    The herd is the animals still inside the boundary (breached animals get their
+    own shepherd jobs and would otherwise drag the ring away). If every animal has
+    breached, all of them are used. The centre is the median position, which a
+    single stray cannot pull. The radius covers ``spread_percentile`` of the herd
+    plus ``standoff_m``, and is never smaller than ``min_radius_m``.
+
+    Args:
+        animals: Current animal snapshots.
+        results: Map of animal_id -> ContainmentResult.
+        robot_count: Number of free robots to place.
+        standoff_m: Gap between the outer animals and the robots.
+        min_radius_m: Smallest ring, so robots never crowd a tight group.
+        spread_percentile: Share of the herd the ring must enclose (0-1).
+
+    Returns:
+        A Formation, or None when there are no robots or no animals.
+    """
+    if robot_count <= 0 or not animals:
+        return None
+    herd = [
+        a for a in animals
+        if (res := results.get(a.animal_id)) is None or res.state != Containment.BREACHED
+    ] or list(animals)
+
+    c_lat = _median([a.lat for a in herd])
+    c_lon = _median([a.lon for a in herd])
+    distances = sorted(haversine_m(c_lat, c_lon, a.lat, a.lon) for a in herd)
+    idx = min(len(distances) - 1, max(0, math.ceil(spread_percentile * len(distances)) - 1))
+    radius = max(min_radius_m, distances[idx] + standoff_m)
+
+    step = 360.0 / robot_count
+    stations = [_offset_point(c_lat, c_lon, i * step, radius) for i in range(robot_count)]
+    return Formation(center_lat=c_lat, center_lon=c_lon, radius_m=radius, stations=stations)

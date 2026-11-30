@@ -26,8 +26,10 @@ import { apiClient } from '@/api/client';
 import { useToastStore } from '@/stores/toastStore';
 import { RobotHerdingLayer } from '@/components/map/RobotHerdingLayer';
 import { HerdingPanel } from '@/components/map/HerdingPanel';
+import { useRobotCommand } from '@/hooks/useRobots';
+import { isEmbedded, embedFarmId } from '@/utils/embed';
 import { AnimatePresence } from 'framer-motion';
-import type { Farm, BeamSensor } from '@/types';
+import type { Farm, BeamSensor, Robot } from '@/types';
 
 // Fallback centre (South Africa overview) — used only if no farm is selected
 const DEFAULT_CENTER: [number, number] = [27.5, -28.0];
@@ -129,9 +131,18 @@ export default function MapPage() {
   // Geofence filter: show only active fences by default
   const [showActiveOnly, setShowActiveOnly] = useState(true);
 
+  // "Send here" mode: the next map click dispatches this robot (move_to)
+  const [sendHereRobot, setSendHereRobot] = useState<Robot | null>(null);
+  const sendHereRobotRef = useRef<Robot | null>(null);
+  const robotCommand = useRobotCommand();
+  // The map click handler is registered once, so it reads the latest mutate via a ref
+  const robotCommandRef = useRef(robotCommand.mutate);
+  robotCommandRef.current = robotCommand.mutate;
+
   // Keep refs in sync
   useEffect(() => { drawingModeRef.current = drawingMode; }, [drawingMode]);
   useEffect(() => { markingModeRef.current = markingMode; }, [markingMode]);
+  useEffect(() => { sendHereRobotRef.current = sendHereRobot; }, [sendHereRobot]);
 
   // Check URL for ?editFence=id (from Geofences page "Redraw" button)
   const [searchParams, setSearchParams] = useSearchParams();
@@ -153,10 +164,14 @@ export default function MapPage() {
   const switchFarm = useAuthStore((state) => state.switchFarm);
   const resolved = useThemeStore((state) => state.resolved);
   const addToast = useToastStore((state) => state.addToast);
+  const addToastRef = useRef(addToast);
+  addToastRef.current = addToast;
 
   // Multi-farm support
   const [farms, setFarms] = useState<Farm[]>([]);
-  const [selectedFarmId, setSelectedFarmId] = useState<string>(currentFarm || '');
+  // Embedded in the mobile app: open on the farm the app has selected
+  const embedded = isEmbedded();
+  const [selectedFarmId, setSelectedFarmId] = useState<string>(embedFarmId() || currentFarm || '');
   const [geofenceIds, setGeofenceIds] = useState<string[]>([]);
   const geofenceIdsRef = useRef<string[]>([]);
 
@@ -304,7 +319,25 @@ export default function MapPage() {
     });
 
     map.on('click', (e) => {
-      if (drawingModeRef.current) {
+      const robot = sendHereRobotRef.current;
+      if (robot) {
+        const lat = e.lngLat.lat;
+        const lon = e.lngLat.lng;
+        setSendHereRobot(null);
+        robotCommandRef.current(
+          { serial: robot.serial_number, command: { command: 'move_to', latitude: lat, longitude: lon } },
+          {
+            onSuccess: () => addToastRef.current({
+              title: 'On the way',
+              message: `${robot.name} dispatched to ${lat.toFixed(5)}, ${lon.toFixed(5)}.`,
+              severity: 'success', duration: 4000,
+            }),
+            onError: () => addToastRef.current({
+              title: 'Dispatch failed', message: `Could not dispatch ${robot.name}.`, severity: 'high', duration: 5000,
+            }),
+          },
+        );
+      } else if (drawingModeRef.current) {
         setDrawingPoints((prev) => [...prev, [e.lngLat.lng, e.lngLat.lat]]);
       } else if (markingModeRef.current) {
         const lat = e.lngLat.lat;
@@ -1208,7 +1241,7 @@ export default function MapPage() {
         <div className="flex items-center gap-2 sm:gap-4 flex-wrap min-w-0">
           <h2 className="text-base sm:text-lg font-semibold text-gray-800 dark:text-white whitespace-nowrap">Live Map</h2>
           {/* Farm Selector */}
-          {farms.length > 0 && (
+          {farms.length > 0 && !embedded && (
             <select
               value={selectedFarmId}
               onChange={(e) => setSelectedFarmId(e.target.value)}
@@ -1292,7 +1325,19 @@ export default function MapPage() {
 
       {/* Map */}
       <div className="flex-1 min-h-0 relative" style={{ minHeight: 0 }}>
-        <div ref={mapContainerRef} className="absolute inset-0" style={{ cursor: (drawingMode || markingMode) ? 'crosshair' : 'grab', width: '100%', height: '100%' }} />
+        <div ref={mapContainerRef} className="absolute inset-0" style={{ cursor: (drawingMode || markingMode || sendHereRobot) ? 'crosshair' : 'grab', width: '100%', height: '100%' }} />
+        {/* "Send here" instruction bar */}
+        {sendHereRobot && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 rounded-lg bg-purple-600 text-white px-4 py-2 shadow-lg text-sm font-medium">
+            <span>Click the map to send {sendHereRobot.name} there</span>
+            <button
+              onClick={() => setSendHereRobot(null)}
+              className="text-amber-300 hover:text-amber-200 font-semibold"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
 
         {/* Robotic herdsman overlay (robot markers + containment boundary) */}
         <RobotHerdingLayer
@@ -1305,7 +1350,19 @@ export default function MapPage() {
 
         {/* Herding fleet control panel */}
         <AnimatePresence>
-          {showHerdingPanel && <HerdingPanel onClose={() => setShowHerdingPanel(false)} />}
+          {showHerdingPanel && (
+            <HerdingPanel
+              compact={embedded}
+              onClose={() => { setShowHerdingPanel(false); setSendHereRobot(null); }}
+              onSendHere={(robot) => {
+                // Only one map-click mode at a time
+                setDrawingMode(false);
+                setMarkingMode(false);
+                setSendHereRobot(robot);
+              }}
+              sendHereSerial={sendHereRobot?.serial_number ?? null}
+            />
+          )}
         </AnimatePresence>
 
         {/* Toggle button for the herding panel */}

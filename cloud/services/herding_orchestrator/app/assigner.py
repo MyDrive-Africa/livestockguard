@@ -18,6 +18,7 @@ a robot within a single planning pass.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import permutations
 
 from app.containment import haversine_m
 from app.planner import HerdingTarget
@@ -42,8 +43,9 @@ class Assignment:
 
     robot_id: str
     serial: str
-    action: str                      # 'shepherd' | 'intercept' | 'patrol' | 'return_home'
+    action: str                      # 'shepherd' | 'intercept' | 'formation' | 'patrol' | 'return_home'
     target: HerdingTarget | None = None
+    station: tuple[float, float] | None = None  # (lat, lon) for 'formation'
 
 
 def _eta_seconds(robot: RobotState, lat: float, lon: float) -> float:
@@ -95,3 +97,56 @@ def assign(
         assignments.append(Assignment(robot.robot_id, robot.serial, "patrol"))
 
     return assignments
+
+
+# Above this many robots, fall back from trying every pairing to a greedy match.
+_MAX_EXACT_STATIONS = 6
+
+
+def assign_stations(
+    assignments: list[Assignment],
+    robots: list[RobotState],
+    stations: list[tuple[float, float]],
+) -> list[Assignment]:
+    """Turn 'patrol' assignments into 'formation' orders, one robot per station.
+
+    Robots are matched to stations so the total travel is as small as possible,
+    which keeps the ring from rotating every pass. Jobs and return_home orders
+    are left untouched.
+
+    Args:
+        assignments: Output of :func:`assign`.
+        robots: The same fleet snapshot passed to :func:`assign`.
+        stations: (lat, lon) ring positions, at least one per patrolling robot.
+
+    Returns:
+        The assignments with patrolling robots given a station.
+    """
+    by_id = {r.robot_id: r for r in robots}
+    free = [a for a in assignments if a.action == "patrol" and a.robot_id in by_id]
+    if not free or len(stations) < len(free):
+        return assignments
+
+    def dist(a: Assignment, st: tuple[float, float]) -> float:
+        r = by_id[a.robot_id]
+        return haversine_m(r.lat, r.lon, st[0], st[1])
+
+    if len(free) <= _MAX_EXACT_STATIONS:
+        best = min(
+            permutations(range(len(stations)), len(free)),
+            key=lambda perm: sum(dist(a, stations[i]) for a, i in zip(free, perm)),
+        )
+        pairing = {a.robot_id: stations[i] for a, i in zip(free, best)}
+    else:
+        remaining = list(stations)
+        pairing = {}
+        for a in free:
+            st = min(remaining, key=lambda s: dist(a, s))
+            remaining.remove(st)
+            pairing[a.robot_id] = st
+
+    return [
+        Assignment(a.robot_id, a.serial, "formation", station=pairing[a.robot_id])
+        if a.robot_id in pairing else a
+        for a in assignments
+    ]

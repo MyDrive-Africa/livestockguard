@@ -39,6 +39,9 @@ DEFAULT_BUFFER_M = float(os.getenv("HERDING_DEFAULT_BUFFER_M", "15.0"))
 # Ignore stale positions older than this (seconds) — a cow we haven't heard from
 # recently should not trigger a dispatch on outdated data.
 MAX_POSITION_AGE_SEC = float(os.getenv("HERDING_MAX_POSITION_AGE_SEC", "120"))
+# BLE ear tags are only seen while the herdsman's phone is within ~100 m, so a
+# BLE sighting stays usable for longer than a GPS fix (seconds).
+MAX_BLE_AGE_SEC = float(os.getenv("HERDING_MAX_BLE_AGE_SEC", "900"))
 
 # --- Assignment / dispatch ---
 # Don't send a robot below this battery to a new job; route it home to charge.
@@ -49,6 +52,20 @@ CLUSTER_MERGE_RADIUS_M = float(os.getenv("HERDING_CLUSTER_MERGE_RADIUS_M", "40")
 
 # Command time-to-live: robot discards a command older than this.
 COMMAND_TTL_SEC = int(os.getenv("HERDING_COMMAND_TTL_SEC", "60"))
+
+# --- Surround formation ---
+# Robots without a herding job hold stations evenly spaced on a ring around the
+# herd. Set to false to restore the old behaviour (free robots just patrol).
+FORMATION_ENABLED = os.getenv("HERDING_FORMATION_ENABLED", "true").lower() in ("true", "1", "yes")
+# Gap between the outer animals and the ring (metres).
+FORMATION_STANDOFF_M = float(os.getenv("HERDING_FORMATION_STANDOFF_M", "15.0"))
+# Smallest ring radius (metres), so robots never crowd a tight group.
+FORMATION_MIN_RADIUS_M = float(os.getenv("HERDING_FORMATION_MIN_RADIUS_M", "30.0"))
+
+# --- Manual override ---
+# The API sets this Redis key when an operator commands a robot; the orchestrator
+# leaves that robot alone until the key is gone (Patrol clears it).
+MANUAL_HOLD_KEY = os.getenv("HERDING_MANUAL_HOLD_KEY", "herding:manual:{serial}")
 
 # --- Run-on-startup: run one loop immediately at boot (useful for dev/demo) ---
 RUN_ON_STARTUP = os.getenv("RUN_ON_STARTUP", "true").lower() in ("true", "1", "yes")

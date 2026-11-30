@@ -26,6 +26,7 @@ logger = logging.getLogger("herding_orchestrator.commands")
 _ACTION_TO_CMD = {
     "shepherd": "shepherd",
     "intercept": "move_to",
+    "formation": "move_to",   # hold a station on the ring around the herd
     "patrol": "patrol",
     "return_home": "return_home",
     "stop": "stop",
@@ -76,6 +77,10 @@ class CommandBridge:
             payload["job_type"] = target.job_type
             # Presence + sound: escalate the deterrent for a breach vs a gentle nudge.
             payload["deterrent"] = "audio_high" if target.job_type == "shepherd" else "audio_low"
+        elif assignment.station is not None:
+            # Surround formation: quiet presence, no deterrent sound.
+            payload["target"] = {"lat": assignment.station[0], "lon": assignment.station[1]}
+            payload["job_type"] = "formation"
         return payload
 
     def send(self, assignment: Assignment) -> dict:

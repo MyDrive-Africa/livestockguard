@@ -70,22 +70,50 @@ async def load_fleet(pool: asyncpg.Pool, farm_id: str) -> list[RobotState]:
 
 
 async def load_recent_animals(pool: asyncpg.Pool, farm_id: str) -> list[AnimalState]:
-    """Load the latest position per animal on a farm (within MAX_POSITION_AGE_SEC).
+    """Load the latest position per animal on a farm.
 
-    Uses DISTINCT ON to pick the newest row per animal from the positions hypertable.
+    GPS rows from the positions hypertable win. Animals with no recent GPS fix
+    (BLE ear-tag farms such as Sibanyoni) fall back to their latest BLE sighting,
+    using the estimated tag position or else the gateway's position. This matches
+    how the API places BLE animals on the map. GPS rows count for
+    MAX_POSITION_AGE_SEC; BLE sightings for the longer MAX_BLE_AGE_SEC, because a
+    tag is only seen while the herdsman's phone is in range.
     """
     rows = await pool.fetch(
         """
-        SELECT DISTINCT ON (p.animal_id)
-               p.animal_id, a.name, p.latitude, p.longitude, p.time
-        FROM positions p
-        JOIN animals a ON a.id = p.animal_id
-        WHERE a.farm_id = $1
-          AND p.time > NOW() - ($2 || ' seconds')::interval
-        ORDER BY p.animal_id, p.time DESC
+        WITH gps AS (
+            SELECT DISTINCT ON (p.animal_id)
+                   p.animal_id, p.latitude, p.longitude
+            FROM positions p
+            JOIN animals a ON a.id = p.animal_id
+            WHERE a.farm_id = $1
+              AND p.time > NOW() - ($2 || ' seconds')::interval
+            ORDER BY p.animal_id, p.time DESC
+        ),
+        ble AS (
+            SELECT DISTINCT ON (s.animal_id)
+                   s.animal_id,
+                   COALESCE(s.estimated_latitude, s.gateway_latitude) AS latitude,
+                   COALESCE(s.estimated_longitude, s.gateway_longitude) AS longitude
+            FROM ble_sightings s
+            JOIN animals a ON a.id = s.animal_id
+            WHERE a.farm_id = $1
+              AND s.time > NOW() - ($3 || ' seconds')::interval
+              AND s.animal_id NOT IN (SELECT animal_id FROM gps)
+            ORDER BY s.animal_id, s.time DESC
+        ),
+        latest AS (
+            SELECT * FROM gps
+            UNION ALL
+            SELECT * FROM ble
+        )
+        SELECT l.animal_id, a.name, l.latitude, l.longitude
+        FROM latest l
+        JOIN animals a ON a.id = l.animal_id
         """,
         farm_id,
         str(int(config.MAX_POSITION_AGE_SEC)),
+        str(int(config.MAX_BLE_AGE_SEC)),
     )
     return [
         AnimalState(
@@ -95,6 +123,7 @@ async def load_recent_animals(pool: asyncpg.Pool, farm_id: str) -> list[AnimalSt
             lon=r["longitude"],
         )
         for r in rows
+        if r["latitude"] is not None and r["longitude"] is not None
     ]
 
 
