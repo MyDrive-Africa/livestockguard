@@ -1,8 +1,11 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { View, Text, StyleSheet, Platform, TouchableOpacity, ScrollView, Alert } from 'react-native';
 import MapView, { Marker, Polygon, Polyline, Circle, Region } from 'react-native-maps';
-import { api, getRobots, getHerdingStatus, sendRobotCommand, stopAllRobots, Robot, HerdingStatus } from '../services/api';
+import { api, getRobots, getHerdingStatus, sendRobotCommand, stopAllRobots, getToken, Robot, HerdingStatus } from '../services/api';
 import { useFarm } from '../context/FarmContext';
+
+/** Web dashboard (dev server) whose map the web build embeds on the Map tab. */
+const DASHBOARD_ORIGIN = 'http://localhost:5173';
 
 interface AnimalPosition {
   id: string;
@@ -169,6 +172,8 @@ export default function MapScreen() {
       setRobotBusy(true);
       await sendRobotCommand(focusedRobot.serial_number, command);
       await fetchData();
+      const result = { return_home: 'is returning to its dock', patrol: 'is resuming patrol', stop: 'has been stopped' }[command];
+      Alert.alert('Command sent', `${focusedRobot.name} ${result}.`);
     } catch {
       Alert.alert('Error', `Could not send "${command}" to ${focusedRobot.name}.`);
     } finally {
@@ -246,12 +251,37 @@ export default function MapScreen() {
     return () => clearInterval(interval);
   }, [selectedFarm]);
 
-  // Web: iframe
+  // Web: the dashboard map runs in an iframe in embed mode (no sidebar, opens on
+  // the selected farm). It asks for this app's sign-in with postMessage so the
+  // user does not sign in twice; only our own map frame gets an answer.
+  const mapFrameRef = useRef<HTMLIFrameElement | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const onMessage = async (event: MessageEvent) => {
+      if (event.origin !== DASHBOARD_ORIGIN) return;
+      if (event.source !== mapFrameRef.current?.contentWindow) return;
+      if ((event.data as { type?: string } | null)?.type !== 'lg-auth-request') return;
+      const token = await getToken();
+      if (token) {
+        (event.source as Window).postMessage({ type: 'lg-auth', token }, DASHBOARD_ORIGIN);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
   if (Platform.OS === 'web') {
+    const farmParam = selectedFarm ? `&farm=${encodeURIComponent(selectedFarm.id)}` : '';
     return (
       <View style={styles.container}>
-        {/* @ts-ignore */}
-        <iframe src="http://localhost:5173" style={{ width: '100%', height: '100%', border: 'none' }} title="Map" />
+        {/* @ts-ignore — DOM element, web build only */}
+        <iframe
+          ref={mapFrameRef}
+          key={selectedFarm?.id ?? 'none'}
+          src={`${DASHBOARD_ORIGIN}/map?embed=1${farmParam}`}
+          style={{ width: '100%', height: '100%', border: 'none' }}
+          title="Map"
+        />
       </View>
     );
   }
@@ -361,7 +391,9 @@ export default function MapScreen() {
                     : (isExclusion ? 'rgba(239,68,68,0.08)' : 'rgba(34,197,94,0.08)')
                 }
                 strokeWidth={isSelected ? 3 : 2}
-                tappable={true}
+                // On Android (Google Maps) a tappable polygon swallows the tap, so
+                // MapView.onPress never fires. Disable while picking a "Send here" target.
+                tappable={!sendHereMode}
                 onPress={() => selectFence(fence.id)}
               />
               {/* Geofence label marker — tap to toggle visibility */}

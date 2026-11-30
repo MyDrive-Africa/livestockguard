@@ -32,6 +32,7 @@ security = HTTPBearer(auto_error=False)
 # Role hierarchy: higher number = more privileges at org level
 ROLE_HIERARCHY = {
     "admin": 4,
+    "owner": 4,  # legacy org-level role (demo accounts); same privileges as admin
     "farm_owner": 3,
     "herdsman": 2,
     "viewer": 1,

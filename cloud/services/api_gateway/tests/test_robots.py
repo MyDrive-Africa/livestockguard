@@ -27,6 +27,19 @@ from livestockguard_common.db_models import HerdingRobot
 TEST_ROBOT_ID = uuid.UUID("cccccccc-0000-0000-0000-000000000001")
 
 
+@pytest.fixture(autouse=True)
+def manual_holds(monkeypatch):
+    """Record manual-hold writes instead of touching a live Redis."""
+    calls: list[tuple[list[str], str]] = []
+
+    async def fake_hold(serials, command):
+        calls.append((list(serials), command))
+        return True
+
+    monkeypatch.setattr("app.routers.robots._set_manual_hold", fake_hold)
+    return calls
+
+
 @pytest_asyncio.fixture
 async def seed_robot(db_session: AsyncSession, seed_farm):
     """Seed one active herding robot."""
@@ -168,3 +181,52 @@ class TestHerdingStatus:
         assert response.status_code == 200
         data = response.json()
         assert data["robots"] == 1
+
+
+class TestRoleHierarchy:
+    """Regression: demo accounts carry the legacy 'owner' role and must pass farm_owner checks."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("role,allowed", [
+        ("admin", True), ("owner", True), ("farm_owner", True),
+        ("herdsman", False), ("viewer", False),
+    ])
+    async def test_require_farm_owner(self, role: str, allowed: bool):
+        from fastapi import HTTPException
+        from app.dependencies import require_role
+        checker = require_role("farm_owner")
+        if allowed:
+            assert (await checker(user={"role": role}))["role"] == role
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await checker(user={"role": role})
+            assert exc.value.status_code == 403
+
+
+
+class TestManualHold:
+    """Operator commands take a robot out of the autonomous formation until Patrol."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [
+        {"command": "move_to", "latitude": -26.72, "longitude": 27.71},
+        {"command": "return_home"},
+        {"command": "stop"},
+        {"command": "patrol"},
+    ])
+    async def test_command_records_hold(self, client: AsyncClient, seed_robot, manual_holds, body):
+        response = await client.post("/api/v1/robots/ROBO-TEST-01/command", json=body)
+        assert response.status_code == 200
+        assert manual_holds == [(["ROBO-TEST-01"], body["command"])]
+
+    @pytest.mark.asyncio
+    async def test_rejected_command_records_no_hold(self, client: AsyncClient, seed_robot, manual_holds):
+        response = await client.post("/api/v1/robots/ROBO-TEST-01/command", json={"command": "move_to"})
+        assert response.status_code == 422
+        assert manual_holds == []
+
+    @pytest.mark.asyncio
+    async def test_stop_all_holds_whole_fleet(self, client: AsyncClient, seed_robot, manual_holds):
+        response = await client.post(f"/api/v1/robots/herding/stop-all?farm_id={TEST_FARM_ID}")
+        assert response.status_code == 200
+        assert manual_holds == [(["ROBO-TEST-01"], "stop")]

@@ -12,6 +12,7 @@ import AnalyticsPage from '@/pages/analytics/AnalyticsPage';
 import DevicesPage from '@/pages/devices/DevicesPage';
 import GatewayPage from '@/pages/gateway/GatewayPage';
 import UsersPage from '@/pages/users/UsersPage';
+import { EmbedAuthBridge } from '@/components/EmbedAuthBridge';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = useAuthStore((state) => state.token);
@@ -23,6 +24,8 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   return (
+    <>
+    <EmbedAuthBridge />
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route
@@ -46,5 +49,6 @@ export default function App() {
         <Route path="users" element={<UsersPage />} />
       </Route>
     </Routes>
+    </>
   );
 }

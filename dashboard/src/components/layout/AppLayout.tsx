@@ -20,6 +20,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import ThemeToggle from '@/components/ThemeToggle';
 import ToastContainer from '@/components/ToastContainer';
+import { isEmbedded } from '@/utils/embed';
 import SimulationBanner from '@/components/SimulationBanner';
 
 const navItems = [
@@ -42,10 +43,13 @@ export default function AppLayout() {
 
   // Establish WebSocket connection for real-time updates
   useWebSocket();
+  // Inside the mobile app's map frame: no sidebar or banner, the map fills the frame
+  const embedded = isEmbedded();
 
   return (
     <div className="flex h-screen bg-gray-50 dark:bg-gray-900 theme-transition">
       {/* Sidebar */}
+      {!embedded && (
       <aside
         className={`sidebar-collapse bg-brand-900 dark:bg-gray-800 text-white flex flex-col theme-transition ${
           sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'
@@ -145,11 +149,12 @@ export default function AppLayout() {
           )}
         </div>
       </aside>
+      )}
 
       {/* Main content */}
       <main className="flex-1 overflow-hidden flex flex-col">
         {/* Simulation-mode banner (dev/sim only; renders nothing in production) */}
-        <SimulationBanner />
+        {!embedded && <SimulationBanner />}
         <div className="flex-1 relative overflow-hidden">
           <div className="absolute inset-0">
             <Outlet />

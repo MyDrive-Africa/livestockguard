@@ -7,7 +7,8 @@ small fleet of herding robots (typically 4 per farm):
     1. SENSE      load fleet, latest animal positions, and the farm boundary
     2. EVALUATE   classify each animal SAFE / APPROACHING / BREACHED (containment)
     3. PLAN       build prioritised herding targets + intercept points (planner)
-    4. ASSIGN     match robots to targets, cost-based; idle robots patrol (assigner)
+    4. ASSIGN     match robots to targets, cost-based; free robots surround the
+                  herd on an evenly spaced ring (assigner + planner formation)
     5. COMMAND    publish intent to robots over MQTT; persist jobs
 
 Adds *actuation* to the existing sensing platform: the same breach the system would
@@ -24,12 +25,13 @@ from datetime import datetime, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+import redis.asyncio as aioredis
 
 from app import config, db
-from app.assigner import assign
+from app.assigner import assign, assign_stations
 from app.commands import CommandBridge
 from app.containment import Containment
-from app.planner import plan_targets
+from app.planner import plan_formation, plan_targets
 
 logging.basicConfig(
     level=logging.INFO,
@@ -41,6 +43,24 @@ logger = logging.getLogger("herding_orchestrator")
 # Shared handles, initialised in main().
 _pool = None
 _bridge: CommandBridge | None = None
+_redis: aioredis.Redis | None = None
+
+
+async def _manual_serials(serials: list[str]) -> set[str]:
+    """Serials an operator has taken manual control of (set by the API).
+
+    If Redis is unreachable, nothing is treated as manual, which is the old
+    behaviour; the error is logged.
+    """
+    if _redis is None or not serials:
+        return set()
+    keys = [config.MANUAL_HOLD_KEY.format(serial=s) for s in serials]
+    try:
+        values = await _redis.mget(keys)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Manual-hold lookup failed (%s); treating fleet as autonomous", exc)
+        return set()
+    return {s for s, v in zip(serials, values) if v is not None}
 
 
 async def run_control_loop() -> None:
@@ -70,6 +90,10 @@ async def _run_farm(farm_id: str) -> None:
         return
 
     fleet = await db.load_fleet(_pool, farm_id)
+    # Robots under operator control (Send here, Return, Stop...) are left alone
+    # until the operator presses Patrol.
+    manual = await _manual_serials([r.serial for r in fleet])
+    fleet = [r for r in fleet if r.serial not in manual]
     if not fleet:
         logger.debug("Farm %s has no available robots; skipping.", farm_id[:8])
         return
@@ -93,10 +117,20 @@ async def _run_farm(farm_id: str) -> None:
     assignments = assign(
         fleet, targets, min_battery_for_job_pct=config.MIN_BATTERY_FOR_JOB_PCT
     )
+    # 4b. SURROUND: robots without a job hold stations around the herd.
+    if config.FORMATION_ENABLED:
+        free = sum(1 for a in assignments if a.action == "patrol")
+        formation = plan_formation(
+            animals, results, free,
+            standoff_m=config.FORMATION_STANDOFF_M,
+            min_radius_m=config.FORMATION_MIN_RADIUS_M,
+        )
+        if formation is not None:
+            assignments = assign_stations(assignments, fleet, formation.stations)
 
     logger.info(
-        "Farm %s: %d animals (%d breached, %d approaching), %d robots, %d targets",
-        farm_id[:8], len(animals), breached, approaching, len(fleet), len(targets),
+        "Farm %s: %d animals (%d breached, %d approaching), %d robots (%d manual), %d targets",
+        farm_id[:8], len(animals), breached, approaching, len(fleet), len(manual), len(targets),
     )
 
     # 5. COMMAND + persist jobs for actionable assignments.
@@ -126,7 +160,7 @@ def create_scheduler() -> AsyncIOScheduler:
 
 async def main() -> None:
     """Entry point for the herding orchestrator service."""
-    global _pool, _bridge
+    global _pool, _bridge, _redis
 
     logger.info("=" * 60)
     logger.info(" LivestockGuard Herding Orchestrator v1.0")
@@ -138,6 +172,7 @@ async def main() -> None:
 
     _bridge = CommandBridge()
     _bridge.connect()
+    _redis = aioredis.from_url(config.REDIS_URL, decode_responses=True, socket_timeout=1.0)
 
     try:
         _pool = await db.connect_pool()
@@ -173,6 +208,8 @@ async def main() -> None:
             _bridge.disconnect()
         if _pool:
             await _pool.close()
+        if _redis:
+            await _redis.aclose()
         logger.info("Herding orchestrator stopped.")
 
 

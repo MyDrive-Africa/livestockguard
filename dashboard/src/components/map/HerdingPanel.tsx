@@ -2,20 +2,39 @@
  * @file HerdingPanel.tsx
  * @description Floating map panel for the robotic-herdsman layer. Shows the
  * containment summary (how many robots are active/charging, active jobs), the
- * fleet list with per-robot status + battery, and controls: send a robot home,
- * and an emergency STOP ALL that halts every robot on the farm.
+ * fleet list with per-robot status + battery, and per-robot controls (send here,
+ * return home, patrol, stop) plus an emergency STOP ALL that halts every robot.
+ *
+ * "Send here" is a map mode owned by MapPage: this panel only starts it via
+ * `onSendHere`; the next map click dispatches the robot (move_to).
  *
  * @see useHerdingStatus / useRobots / useHerdingJobs — data
  * @see useStopAll / useRobotCommand — actions
  */
 import { motion } from 'framer-motion';
 import { useHerdingStatus, useRobots, useHerdingJobs, useStopAll, useRobotCommand } from '@/hooks/useRobots';
+import type { RobotCommandName } from '@/hooks/useRobots';
 import { useToastStore } from '@/stores/toastStore';
 import type { Robot, RobotStatus } from '@/types';
 
 interface HerdingPanelProps {
   onClose: () => void;
+  /** Start "send here" mode for a robot: the next map click dispatches it. */
+  onSendHere: (robot: Robot) => void;
+  /** Serial of the robot waiting for a "send here" map click, if any. */
+  sendHereSerial: string | null;
+  /** Narrow screens (mobile app map): dock the panel full width at the bottom. */
+  compact?: boolean;
 }
+
+/** Commands that need no target coordinates. */
+type SimpleCommand = Extract<RobotCommandName, 'return_home' | 'patrol' | 'stop'>;
+
+const COMMAND_RESULT: Record<SimpleCommand, string> = {
+  return_home: 'returning to dock',
+  patrol: 'resuming patrol',
+  stop: 'stopping',
+};
 
 const STATUS_STYLES: Record<RobotStatus, string> = {
   idle: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
@@ -34,7 +53,7 @@ function batteryColor(pct?: number | null): string {
   return 'text-green-500';
 }
 
-export function HerdingPanel({ onClose }: HerdingPanelProps) {
+export function HerdingPanel({ onClose, onSendHere, sendHereSerial, compact = false }: HerdingPanelProps) {
   const { data: status } = useHerdingStatus();
   const { data: fleet } = useRobots();
   const { data: jobs } = useHerdingJobs('active');
@@ -55,10 +74,13 @@ export function HerdingPanel({ onClose }: HerdingPanelProps) {
     });
   };
 
-  const handleReturnHome = (serial: string) => {
-    command.mutate({ serial, command: { command: 'return_home' } }, {
+  const handleCommand = (robot: Robot, cmd: SimpleCommand) => {
+    command.mutate({ serial: robot.serial_number, command: { command: cmd } }, {
       onSuccess: () => addToast({
-        title: 'Command sent', message: `${serial} returning to dock.`, severity: 'info', duration: 3000,
+        title: 'Command sent', message: `${robot.name} ${COMMAND_RESULT[cmd]}.`, severity: 'info', duration: 3000,
+      }),
+      onError: () => addToast({
+        title: 'Command failed', message: `Could not send "${cmd}" to ${robot.name}.`, severity: 'high', duration: 5000,
       }),
     });
   };
@@ -68,7 +90,9 @@ export function HerdingPanel({ onClose }: HerdingPanelProps) {
       initial={{ opacity: 0, x: 20 }}
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, x: 20 }}
-      className="absolute top-16 right-3 z-30 w-72 max-h-[calc(100%-5rem)] overflow-y-auto rounded-lg bg-white/95 dark:bg-gray-800/95 backdrop-blur shadow-lg border border-gray-200 dark:border-gray-700"
+      className={`absolute z-30 overflow-y-auto rounded-lg ${
+        compact ? 'left-2 right-2 bottom-2 max-h-[55%]' : 'top-16 right-3 w-72 max-h-[calc(100%-5rem)]'
+      } bg-white/95 dark:bg-gray-800/95 backdrop-blur shadow-lg border border-gray-200 dark:border-gray-700`}
     >
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-gray-200 dark:border-gray-700">
@@ -121,7 +145,11 @@ export function HerdingPanel({ onClose }: HerdingPanelProps) {
         {(fleet ?? []).map((r: Robot) => (
           <div
             key={r.serial_number}
-            className="flex items-center justify-between rounded-md bg-gray-50 dark:bg-gray-700/40 px-2 py-1.5"
+            className={`rounded-md px-2 py-1.5 ${
+              sendHereSerial === r.serial_number
+                ? 'bg-purple-50 dark:bg-purple-900/30 ring-1 ring-purple-500'
+                : 'bg-gray-50 dark:bg-gray-700/40'
+            }`}
           >
             <div className="min-w-0">
               <div className="text-xs font-medium text-gray-900 dark:text-white truncate">
@@ -136,14 +164,44 @@ export function HerdingPanel({ onClose }: HerdingPanelProps) {
                 </span>
               </div>
             </div>
-            <button
-              onClick={() => handleReturnHome(r.serial_number)}
-              disabled={command.isPending}
-              className="ml-2 shrink-0 text-[10px] px-2 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-50"
-              title="Send robot back to its charging dock"
-            >
-              Home
-            </button>
+            <div className="mt-1.5 grid grid-cols-4 gap-1">
+              <button
+                onClick={() => onSendHere(r)}
+                disabled={command.isPending}
+                className={`text-[10px] px-1 py-1 rounded font-medium disabled:opacity-50 ${
+                  sendHereSerial === r.serial_number
+                    ? 'bg-purple-600 text-white'
+                    : 'bg-purple-100 text-purple-700 hover:bg-purple-200 dark:bg-purple-900/40 dark:text-purple-300 dark:hover:bg-purple-900/60'
+                }`}
+                title="Click the map to send this robot there"
+              >
+                Send here
+              </button>
+              <button
+                onClick={() => handleCommand(r, 'return_home')}
+                disabled={command.isPending}
+                className="text-[10px] px-1 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-50"
+                title="Send robot back to its charging dock"
+              >
+                Return
+              </button>
+              <button
+                onClick={() => handleCommand(r, 'patrol')}
+                disabled={command.isPending}
+                className="text-[10px] px-1 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-50"
+                title="Resume patrolling the boundary"
+              >
+                Patrol
+              </button>
+              <button
+                onClick={() => handleCommand(r, 'stop')}
+                disabled={command.isPending}
+                className="text-[10px] px-1 py-1 rounded bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900/40 dark:text-red-300 dark:hover:bg-red-900/60 disabled:opacity-50"
+                title="Stop this robot"
+              >
+                Stop
+              </button>
+            </div>
           </div>
         ))}
       </div>
