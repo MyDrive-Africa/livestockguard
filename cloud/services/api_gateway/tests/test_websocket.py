@@ -4,7 +4,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from jose import jwt
 
-JWT_SECRET = "dev_secret_change_in_production"
+from app.dependencies import JWT_SECRET  # same secret the app signs with (JWT_SECRET env)
 JWT_ALGORITHM = "HS256"
 FARM_ID = "22222222-2222-2222-2222-222222222222"
 

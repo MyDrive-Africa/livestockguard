@@ -6,7 +6,7 @@ from jose import jwt
 
 from tests.conftest import TEST_ORG_ID
 
-JWT_SECRET = "dev_secret_change_in_production"
+from app.dependencies import JWT_SECRET  # same secret the app signs with (JWT_SECRET env)
 JWT_ALGORITHM = "HS256"
 
 
