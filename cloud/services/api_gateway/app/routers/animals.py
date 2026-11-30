@@ -210,7 +210,7 @@ async def list_animals(
             ble_query = text("""
                 SELECT COALESCE(estimated_latitude, gateway_latitude) AS latitude,
                        COALESCE(estimated_longitude, gateway_longitude) AS longitude,
-                       gateway_speed AS speed, NULL::int AS battery_mv
+                       gateway_speed AS speed, CAST(NULL AS INTEGER) AS battery_mv
                 FROM ble_sightings
                 WHERE animal_id = :animal_id
                 ORDER BY time DESC LIMIT 1
@@ -249,7 +249,7 @@ async def get_animal(animal_id: UUID, db: AsyncSession = Depends(get_db)):
         ble_query = text("""
             SELECT COALESCE(estimated_latitude, gateway_latitude) AS latitude,
                    COALESCE(estimated_longitude, gateway_longitude) AS longitude,
-                   gateway_speed AS speed, NULL::int AS battery_mv
+                   gateway_speed AS speed, CAST(NULL AS INTEGER) AS battery_mv
             FROM ble_sightings
             WHERE animal_id = :animal_id
             ORDER BY time DESC LIMIT 1
@@ -343,7 +343,7 @@ async def update_animal(animal_id: UUID, updates: AnimalUpdate, db: AsyncSession
         ble_query = text("""
             SELECT COALESCE(estimated_latitude, gateway_latitude) AS latitude,
                    COALESCE(estimated_longitude, gateway_longitude) AS longitude,
-                   gateway_speed AS speed, NULL::int AS battery_mv
+                   gateway_speed AS speed, CAST(NULL AS INTEGER) AS battery_mv
             FROM ble_sightings
             WHERE animal_id = :animal_id
             ORDER BY time DESC LIMIT 1

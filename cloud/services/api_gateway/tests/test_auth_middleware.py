@@ -10,7 +10,7 @@ from httpx import ASGITransport, AsyncClient
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'shared'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from app.dependencies import get_db
+from app.dependencies import get_db, JWT_SECRET  # same secret the app signs with
 from tests.conftest import override_get_db, test_engine, test_session_factory
 from livestockguard_common.db_models import Base
 
@@ -96,7 +96,7 @@ class TestUnauthenticatedRejection:
             "type": "access",
             "exp": datetime.now(timezone.utc) - timedelta(hours=1),
         }
-        expired_token = jwt.encode(expired_payload, "dev_secret_change_in_production", algorithm="HS256")
+        expired_token = jwt.encode(expired_payload, JWT_SECRET, algorithm="HS256")
 
         resp = await unauthed_client.get(
             "/api/animals",
@@ -116,7 +116,7 @@ class TestUnauthenticatedRejection:
             "type": "access",
             "exp": datetime.now(timezone.utc) + timedelta(hours=1),
         }
-        valid_token = jwt.encode(valid_payload, "dev_secret_change_in_production", algorithm="HS256")
+        valid_token = jwt.encode(valid_payload, JWT_SECRET, algorithm="HS256")
 
         resp = await unauthed_client.get(
             "/api/animals",

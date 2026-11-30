@@ -19,6 +19,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+# Keep tests off the developer's live Redis (rate-limit and login-lockout keys
+# leaked into it and gave 429s). Point at a closed port so local runs behave
+# like CI, which has no Redis; the app treats Redis as unavailable. Must be set
+# before the app is imported, because the rate limiter reads it at import time.
+os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"
+
 # Ensure shared lib is importable.
 # conftest is at cloud/services/api_gateway/tests/ — the shared package lives at
 # cloud/shared, i.e. three levels up (tests → api_gateway → services → cloud) then shared.
@@ -31,9 +37,9 @@ from livestockguard_common.db_models import (
 )
 from app.dependencies import get_db, get_current_user
 
-# Pre-computed bcrypt hash for "password123" — avoids runtime dependency on passlib+bcrypt
+# Pre-computed bcrypt hash for "password123" (checked with passlib) — avoids hashing at runtime
 # which can have compatibility issues across Python versions
-_PASSWORD123_HASH = "$2b$12$LJ3m4sMKfXzHBmVMpv3vOeIbdPCEfrGVfMxGJr0e0B2HBsFDGsiPq"
+_PASSWORD123_HASH = "$2b$12$oQ.c1i/keMZoUqSPcvKbXeWMtiBKAg9yYDguKy9XBH5TsL9vA4ROK"
 
 
 # ─── SQLite Compatibility (PostgreSQL types → SQLite equivalents) ─────────────
@@ -106,6 +112,28 @@ async def override_get_current_user():
     }
 
 
+# The positions hypertable has no ORM model (routers query it with raw SQL), so
+# create_all() skips it. SQLite stand-in for migrations/001_initial_schema.sql;
+# the PostGIS `location` column is plain text here.
+_POSITIONS_DDL = """
+CREATE TABLE IF NOT EXISTS positions (
+    time TIMESTAMP NOT NULL,
+    device_id VARCHAR(36) NOT NULL,
+    animal_id VARCHAR(36),
+    location TEXT,
+    latitude DOUBLE PRECISION NOT NULL,
+    longitude DOUBLE PRECISION NOT NULL,
+    altitude REAL,
+    hdop REAL,
+    speed REAL,
+    heading REAL,
+    battery_mv INTEGER,
+    temperature_c REAL,
+    signal_rssi INTEGER
+)
+"""
+
+
 # ─── Fixtures ─────────────────────────────────────────
 
 @pytest_asyncio.fixture(autouse=True)
@@ -113,8 +141,10 @@ async def setup_database():
     """Create all tables before each test, drop after."""
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.exec_driver_sql(_POSITIONS_DDL)
     yield
     async with test_engine.begin() as conn:
+        await conn.exec_driver_sql("DROP TABLE IF EXISTS positions")
         await conn.run_sync(Base.metadata.drop_all)
 
 
