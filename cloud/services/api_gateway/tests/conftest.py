@@ -19,6 +19,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+# Keep tests off the developer's live Redis (rate-limit and login-lockout keys
+# leaked into it and gave 429s). Point at a closed port so local runs behave
+# like CI, which has no Redis; the app treats Redis as unavailable. Must be set
+# before the app is imported, because the rate limiter reads it at import time.
+os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"
+
 # Ensure shared lib is importable.
 # conftest is at cloud/services/api_gateway/tests/ — the shared package lives at
 # cloud/shared, i.e. three levels up (tests → api_gateway → services → cloud) then shared.
