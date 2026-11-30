@@ -80,7 +80,7 @@ class TestRegister:
         """Duplicate email returns 409."""
         resp = await client.post("/api/auth/register", json={
             "email": "farmer@test.com",
-            "password": "anotherpass",
+            "password": "anotherpass1",
             "full_name": "Duplicate Farmer",
             "organisation_id": str(TEST_ORG_ID),
         })
