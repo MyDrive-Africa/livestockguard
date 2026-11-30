@@ -31,9 +31,9 @@ from livestockguard_common.db_models import (
 )
 from app.dependencies import get_db, get_current_user
 
-# Pre-computed bcrypt hash for "password123" — avoids runtime dependency on passlib+bcrypt
+# Pre-computed bcrypt hash for "password123" (checked with passlib) — avoids hashing at runtime
 # which can have compatibility issues across Python versions
-_PASSWORD123_HASH = "$2b$12$LJ3m4sMKfXzHBmVMpv3vOeIbdPCEfrGVfMxGJr0e0B2HBsFDGsiPq"
+_PASSWORD123_HASH = "$2b$12$oQ.c1i/keMZoUqSPcvKbXeWMtiBKAg9yYDguKy9XBH5TsL9vA4ROK"
 
 
 # ─── SQLite Compatibility (PostgreSQL types → SQLite equivalents) ─────────────

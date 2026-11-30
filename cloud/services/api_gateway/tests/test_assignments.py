@@ -20,12 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.conftest import (
     TEST_ORG_ID, TEST_FARM_ID, TEST_USER_ID,
-    test_session_factory,
+    test_session_factory, _PASSWORD123_HASH,
 )
 from livestockguard_common.db_models import User, Farm, UserFarmAssignment
 
-# Pre-computed bcrypt hash for "password123"
-_PASSWORD123_HASH = "$2b$12$LJ3m4sMKfXzHBmVMpv3vOeIbdPCEfrGVfMxGJr0e0B2HBsFDGsiPq"
 
 
 TEST_HERDSMAN_ID = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
