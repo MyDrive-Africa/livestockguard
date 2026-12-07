@@ -33,6 +33,15 @@ _ACTION_TO_CMD = {
 }
 
 
+# Drone-specific overrides. A drone cannot push cattle, so a shepherd job becomes
+# a sound-and-presence "deter", and going home means landing on its dock.
+_DRONE_ACTION_TO_CMD = {
+    "shepherd": "deter",
+    "intercept": "deter",
+    "return_home": "land_dock",
+}
+
+
 class CommandBridge:
     """Thin wrapper over a paho MQTT client for publishing robot commands."""
 
@@ -64,6 +73,8 @@ class CommandBridge:
     def build_command(self, assignment: Assignment) -> dict:
         """Serialise an Assignment into a robot command payload."""
         cmd = _ACTION_TO_CMD.get(assignment.action, "patrol")
+        if assignment.is_drone:
+            cmd = _DRONE_ACTION_TO_CMD.get(assignment.action, cmd)
         payload: dict = {
             "v": 1,
             "cmd": cmd,
@@ -81,13 +92,37 @@ class CommandBridge:
             # Surround formation: quiet presence, no deterrent sound.
             payload["target"] = {"lat": assignment.station[0], "lon": assignment.station[1]}
             payload["job_type"] = "formation"
+        if assignment.is_drone and "target" in payload:
+            payload["target"]["alt_m"] = config.DRONE_ALT_M
+        if assignment.deter_only:
+            payload["mode"] = "deter_only"
         return payload
+
+    def build_record_command(self, assignment: Assignment) -> dict | None:
+        """A ``record`` command for a camera-equipped robot working a herding job.
+
+        Returned only for jobs with a target (breach or approach), so a robot that
+        is patrolling or holding a station does not film. The robot ignores a
+        ``record`` while it is already recording, so repeating it each pass is safe.
+        """
+        if not assignment.record or assignment.target is None:
+            return None
+        return {
+            "v": 1,
+            "cmd": "record",
+            "animal_id": assignment.target.animal_id,
+            "reason": assignment.target.job_type,
+            "duration_s": config.RECORD_CLIP_SEC,
+            "issued_at": datetime.now(timezone.utc).isoformat(),
+            "ttl_sec": config.COMMAND_TTL_SEC,
+        }
 
     def send(self, assignment: Assignment) -> dict:
         """Publish the command for one assignment. Returns the payload sent."""
         payload = self.build_command(assignment)
         topic = config.MQTT_CMD_TOPIC.format(serial=assignment.serial)
         body = json.dumps(payload)
+        record = self.build_record_command(assignment)
         if self._connected:
             # QoS 2 for stop (safety-critical), QoS 1 otherwise.
             qos = 2 if payload["cmd"] == "stop" else 1
@@ -95,6 +130,8 @@ class CommandBridge:
             logger.info("-> %s %s", topic, payload["cmd"])
         else:
             logger.warning("MQTT down; would send %s %s", topic, payload["cmd"])
+        if record is not None and self._connected:
+            self._client.publish(topic, json.dumps(record), qos=1)
         return payload
 
     def send_all(self, assignments: list[Assignment]) -> None:

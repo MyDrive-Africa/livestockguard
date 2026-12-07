@@ -79,6 +79,20 @@ class TestRobotRegistration:
         assert data["status"] == "offline"
 
     @pytest.mark.asyncio
+    async def test_register_drone(self, client: AsyncClient, seed_farm):
+        payload = {
+            "farm_id": str(TEST_FARM_ID),
+            "serial_number": "DRONE-NEW-01",
+            "name": "Sky Herder",
+            "model": "drone",
+            "home_latitude": -25.358,
+            "home_longitude": 25.361,
+        }
+        response = await client.post("/api/v1/robots/register", json=payload)
+        assert response.status_code == 201
+        assert response.json()["model"] == "drone"
+
+    @pytest.mark.asyncio
     async def test_register_duplicate_serial(self, client: AsyncClient, seed_robot):
         payload = {
             "farm_id": str(TEST_FARM_ID),

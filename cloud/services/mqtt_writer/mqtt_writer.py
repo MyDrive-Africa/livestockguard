@@ -347,12 +347,14 @@ async def write_robot_telemetry(serial: str, telem: dict):
 
             await conn.execute("""
                 INSERT INTO robot_telemetry (time, robot_id, farm_id, latitude, longitude,
-                                             heading_deg, speed_mps, battery_pct, state)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                             heading_deg, speed_mps, battery_pct, state,
+                                             metadata)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
             """,
                 when, robot_id, farm_id,
                 telem.get("lat"), telem.get("lon"), telem.get("heading_deg"),
                 telem.get("speed_mps"), telem.get("battery_pct"), telem.get("state"),
+                json.dumps({k: telem[k] for k in ("alt_m", "wind_mps") if k in telem}),
             )
 
             await conn.execute("""
@@ -382,6 +384,7 @@ async def write_robot_telemetry(serial: str, telem: dict):
                     "batteryLevel": telem.get("battery_pct"),
                     "state": telem.get("state"),
                     "deterrent": telem.get("deterrent"),
+                    "altitudeM": telem.get("alt_m"),
                 },
             })
     except Exception as e:

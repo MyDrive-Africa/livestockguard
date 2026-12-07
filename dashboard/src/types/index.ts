@@ -142,7 +142,7 @@ export interface Robot {
   farm_id: string;
   serial_number: string;
   name: string;
-  model: 'humanoid' | 'wheeled' | 'quadruped';
+  model: 'humanoid' | 'wheeled' | 'quadruped' | 'drone';
   status: RobotStatus;
   last_latitude?: number | null;
   last_longitude?: number | null;

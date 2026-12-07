@@ -38,6 +38,9 @@ GOAL:    sense  →  detect breach  →  decide + dispatch robot  →  robot act
 
 ---
 
+> **Drone body type:** the robot contract also supports drones (sentinel, deterrent, footage,
+> BLE scanning from the air). See [DRONE_HERDSMAN_SPEC.md](DRONE_HERDSMAN_SPEC.md).
+
 ## 2. Honest feasibility summary
 
 | Layer of ambition | What it is | Feasibility | Effort |

@@ -13,6 +13,11 @@ Each virtual robot:
     persists to robot_telemetry
   - acks commands on  lg/robot/{serial}/ack
   - drains battery and returns to its home dock to charge when low
+Drones (--drones N) are a second body type behind the same contract
+(docs/DRONE_HERDSMAN_SPEC.md). A SimDrone sits docked and charging until it gets a
+job, then flies a sortie: 12 m/s, about 27 minutes of battery, return-to-dock when
+the charge runs low or the wind is too strong. It deters (sound and presence) but
+does not push cattle. It publishes altitude and wind in its telemetry.
 
 The herd is simulated locally: cattle wander inside the boundary and, in the
 breach/theft scenarios, one drifts outward — giving the orchestrator something to
@@ -23,6 +28,8 @@ Examples:
     python3 robot_simulator.py --farm lochvaal --scenario contain
     python3 robot_simulator.py --farm lochvaal --scenario breach --seed 42
     python3 robot_simulator.py --farm sibanyoni --robots 4 --duration 300
+    python3 robot_simulator.py --farm sibanyoni --robots 0 --drones 2 --scenario breach
+    python3 robot_simulator.py --farm sibanyoni --robots 0 --drones 2 --scenario weather
 """
 
 import json
@@ -106,9 +113,51 @@ class SimRobot:
     state: str = "patrolling"
     target: Optional[tuple[float, float]] = None
     deterrent: Optional[str] = None
+    model: str = "wheeled"
+    alt_m: float = 0.0
+    camera: Optional[str] = "360"        # 'forward' | '360' | 'down' | None
+    recording_until: float = 0.0         # wall-clock time the current clip ends
+    pending_event: Optional[dict] = None # event for the runner to publish
+
+    def handle_record(self, payload: dict) -> bool:
+        """Handle a ``record`` command. Returns True if the command was a record.
+
+        A robot already recording ignores a repeat, because the orchestrator resends
+        the command on every control pass. The clip is a placeholder: no video is made.
+        """
+        if payload.get("cmd") != "record":
+            return False
+        now = time.time()
+        if self.camera and now >= self.recording_until:
+            duration = float(payload.get("duration_s", 30))
+            self.recording_until = now + duration
+            self.pending_event = {
+                "type": "clip",
+                "serial": self.serial,
+                "view": self.camera,
+                "animal_id": payload.get("animal_id"),
+                "reason": payload.get("reason"),
+                "duration_s": duration,
+                "url": f"placeholder://clips/{self.serial}/{int(now)}.mp4",
+                "ts": int(now),
+            }
+        return True
+
+    @property
+    def recording(self) -> bool:
+        return time.time() < self.recording_until
+
+    def extra_telemetry(self) -> dict:
+        """Body-specific telemetry fields."""
+        return {"recording": self.recording}
+
+    def set_wind(self, wind_mps: float) -> None:
+        """Ground robots ignore wind."""
 
     def apply_command(self, payload: dict) -> None:
         """React to a command from the orchestrator."""
+        if self.handle_record(payload):
+            return
         cmd = payload.get("cmd", "patrol")
         self.deterrent = payload.get("deterrent")
         tgt = payload.get("target")
@@ -163,8 +212,115 @@ class SimRobot:
             "battery_pct": int(self.battery_pct),
             "state": self.state,
             "deterrent": self.deterrent,
+            "model": self.model,
             "ts": int(time.time()),
+            **self.extra_telemetry(),
         }
+
+
+DRONE_MAX_WIND_MPS = 10.0       # above this the drone lands and stays down
+DRONE_RTL_BATTERY_PCT = 25.0    # on-drone safety: head home below this charge
+DRONE_MIN_LAUNCH_PCT = 35.0     # will not launch below this charge
+DRONE_FLIGHT_DRAIN_PCT_S = 0.06 # ~27 minutes of flight from a full battery
+DRONE_CHARGE_PCT_S = 0.08       # ~20 minutes from empty on the dock
+
+
+@dataclass
+class SimDrone(SimRobot):
+    """A drone: docked and charging until tasked, then flies a sortie and returns.
+
+    It senses and deters but never pushes cattle. Safety rules live here, on the
+    drone, as the spec requires: return home on low battery or strong wind.
+    """
+    model: str = "drone"
+    camera: Optional[str] = "down"
+    max_speed_mps: float = 12.0
+    state: str = "docked"
+    cruise_alt_m: float = 30.0
+    wind_mps: float = 0.0
+
+    def set_wind(self, wind_mps: float) -> None:
+        self.wind_mps = wind_mps
+
+    def extra_telemetry(self) -> dict:
+        return {"alt_m": round(self.alt_m, 1), "wind_mps": round(self.wind_mps, 1),
+                "recording": self.recording}
+
+    @property
+    def airborne(self) -> bool:
+        return self.state in ("airborne", "enroute", "shepherding")
+
+    def _go_home(self) -> None:
+        self.target = (self.home_lat, self.home_lon)
+        self.state = "airborne" if self.airborne else self.state
+        self.returning = True
+
+    returning: bool = False
+
+    def apply_command(self, payload: dict) -> None:
+        if self.handle_record(payload):
+            return
+        cmd = payload.get("cmd", "patrol")
+        tgt = payload.get("target")
+        if cmd in ("return_home", "land_dock"):
+            if self.airborne:
+                self._go_home()
+            return
+        if cmd == "stop":
+            if self.airborne:
+                self._go_home()
+            return
+        if cmd in ("deter", "shepherd", "move_to", "investigate") and tgt:
+            if self.wind_mps > DRONE_MAX_WIND_MPS or self.battery_pct < DRONE_MIN_LAUNCH_PCT:
+                return  # refuses to launch; the orchestrator will see the status
+            self.cruise_alt_m = float(tgt.get("alt_m", self.cruise_alt_m))
+            self.target = (tgt["lat"], tgt["lon"])
+            self.returning = False
+            self.deterrent = payload.get("deterrent") or ("mixed_random" if cmd == "deter" else None)
+            self.state = "shepherding" if cmd in ("deter", "shepherd") else "enroute"
+            return
+        # patrol: stay docked (saves battery) or keep loitering if already up.
+        if self.airborne and not self.returning:
+            self.target = None
+            self.state = "airborne"
+
+    def step(self, dt: float) -> None:
+        # Wind safety: head home, then stay grounded until it drops.
+        if self.wind_mps > DRONE_MAX_WIND_MPS:
+            if self.airborne and not self.returning:
+                self._go_home()
+        elif self.state == "grounded_weather":
+            self.state = "docked"
+        # Battery safety.
+        if self.airborne and not self.returning and self.battery_pct < DRONE_RTL_BATTERY_PCT:
+            self._go_home()
+
+        if self.airborne:
+            self.alt_m = min(self.cruise_alt_m, self.alt_m + 3.0 * dt)  # climb 3 m/s
+            self.deterrent = self.deterrent if self.state == "shepherding" else None
+            if self.target:
+                tlat, tlon = self.target
+                dist = haversine_m(self.lat, self.lon, tlat, tlon)
+                if dist < 3.0:
+                    if self.returning:  # land
+                        self.alt_m = max(0.0, self.alt_m - 4.0 * dt)
+                        if self.alt_m <= 0.0:
+                            self.lat, self.lon = self.home_lat, self.home_lon
+                            self.target, self.returning, self.deterrent = None, False, None
+                            self.state = ("grounded_weather"
+                                          if self.wind_mps > DRONE_MAX_WIND_MPS else "docked")
+                else:
+                    self.heading_deg = bearing_to(self.lat, self.lon, tlat, tlon)
+                    travel = min(dist, self.max_speed_mps * dt)
+                    self.lat, self.lon = offset(self.lat, self.lon, self.heading_deg, travel)
+            else:
+                # Loiter: slow circle-ish drift.
+                self.heading_deg = (self.heading_deg + 5) % 360
+                self.lat, self.lon = offset(self.lat, self.lon, self.heading_deg, 2.0 * dt)
+            self.battery_pct = max(0.0, self.battery_pct - DRONE_FLIGHT_DRAIN_PCT_S * dt)
+        else:
+            self.alt_m = 0.0
+            self.battery_pct = min(100.0, self.battery_pct + DRONE_CHARGE_PCT_S * dt)
 
 
 # --------------------------------------------------------------------------- #
@@ -207,7 +363,8 @@ class SimCow:
 
 class RobotFleetSimulator:
     def __init__(self, broker: str, port: int, farm_key: str, n_robots: int,
-                 n_cattle: int, boundary_radius_m: float, scenario: str):
+                 n_cattle: int, boundary_radius_m: float, scenario: str,
+                 n_drones: int = 0):
         preset = FARM_PRESETS[farm_key]
         self.center = (preset["lat"], preset["lon"])
         self.radius = boundary_radius_m
@@ -227,6 +384,16 @@ class RobotFleetSimulator:
                 lat=hlat, lon=hlon, home_lat=hlat, home_lon=hlon,
             )
 
+        # Drones start docked at a post just inside the boundary, spaced around it.
+        for i in range(n_drones):
+            bearing = (360 / max(1, n_drones)) * i + 45
+            hlat, hlon = offset(*self.center, bearing, self.radius * 0.8)
+            serial = f"DRONE-{preset['robot_prefix']}-{i + 1:02d}"
+            self.robots[serial] = SimDrone(
+                serial=serial, device_id=preset["robot_base"] + 0x80 + i,
+                lat=hlat, lon=hlon, home_lat=hlat, home_lon=hlon,
+            )
+        self.wind_mps = 3.0
         # Spawn cattle inside the boundary.
         self.cattle: list[SimCow] = []
         for i in range(n_cattle):
@@ -247,6 +414,12 @@ class RobotFleetSimulator:
                 except (ValueError, UnicodeDecodeError):
                     return
                 robot.apply_command(payload)
+                if robot.pending_event:
+                    client.publish(f"lg/robot/{serial}/event",
+                                   json.dumps(robot.pending_event), qos=1)
+                    print(f"  [{serial}] clip started ({robot.camera}) "
+                          f"{robot.pending_event['reason']}")
+                    robot.pending_event = None
                 client.publish(f"lg/robot/{serial}/ack",
                                json.dumps({"serial": serial, "cmd": payload.get("cmd"),
                                            "ts": int(time.time())}), qos=1)
@@ -258,10 +431,22 @@ class RobotFleetSimulator:
         for serial in self.robots:
             self.client.subscribe(f"lg/robot/{serial}/cmd", qos=1)
         self.client.loop_start()
-        print(f"Robot fleet connected: {len(self.robots)} robots, {len(self.cattle)} cattle")
+        drones = sum(1 for r in self.robots.values() if r.model == "drone")
+        print(f"Fleet connected: {len(self.robots) - drones} robots, {drones} drones, "
+              f"{len(self.cattle)} cattle")
+
+    def _update_wind(self, elapsed: float) -> None:
+        """Calm by default. The weather scenario blows a gale from t=60s to t=110s."""
+        if self.scenario == "weather" and 60 <= elapsed < 110:
+            self.wind_mps = 14.0
+        else:
+            self.wind_mps = 3.0
+        for robot in self.robots.values():
+            robot.set_wind(self.wind_mps)
 
     def _trigger_scenario(self, elapsed: float) -> None:
-        if self.scenario in ("breach", "theft") and 20 <= elapsed < 22:
+        self._update_wind(elapsed)
+        if self.scenario in ("breach", "theft", "weather") and 20 <= elapsed < 22:
             stray = self.cattle[0]
             stray.straying = True
             label = "THEFT (driven off)" if self.scenario == "theft" else "BREACH (drifting out)"
@@ -307,14 +492,15 @@ class RobotFleetSimulator:
 @click.option("--port", default=1883, help="MQTT broker port")
 @click.option("--farm", default="lochvaal", type=click.Choice(list(FARM_PRESETS.keys())))
 @click.option("--robots", default=4, help="Number of herding robots")
+@click.option("--drones", default=0, help="Number of herding drones (docked until tasked)")
 @click.option("--cattle", default=10, help="Number of simulated cattle")
 @click.option("--radius", default=200.0, help="Circular boundary radius (metres)")
 @click.option("--scenario", default="contain",
-              type=click.Choice(["contain", "breach", "theft", "night-kraal"]))
+              type=click.Choice(["contain", "breach", "theft", "night-kraal", "weather"]))
 @click.option("--duration", default=180, help="Run duration (seconds)")
 @click.option("--tick", default=1.0, help="Simulation tick (seconds)")
 @click.option("--seed", default=None, type=int, help="Random seed for reproducible runs")
-def main(broker, port, farm, robots, cattle, radius, scenario, duration, tick, seed):
+def main(broker, port, farm, robots, drones, cattle, radius, scenario, duration, tick, seed):
     """Run the robotic herdsman fleet simulator."""
     if seed is not None:
         random.seed(seed)
@@ -322,11 +508,11 @@ def main(broker, port, farm, robots, cattle, radius, scenario, duration, tick, s
     print("=" * 60)
     print(" LivestockGuard Robotic Herdsman Simulator")
     print(f" Farm: {preset['name']}")
-    print(f" Fleet: {robots} robots | Herd: {cattle} cattle | Boundary: {radius:.0f}m circle")
+    print(f" Fleet: {robots} robots + {drones} drones | Herd: {cattle} cattle | Boundary: {radius:.0f}m circle")
     print(f" Scenario: {scenario} | Duration: {duration}s")
     print("=" * 60)
 
-    sim = RobotFleetSimulator(broker, port, farm, robots, cattle, radius, scenario)
+    sim = RobotFleetSimulator(broker, port, farm, robots, cattle, radius, scenario, drones)
     try:
         sim.connect()
     except Exception as exc:  # noqa: BLE001

@@ -161,6 +161,49 @@ demo-robots-sibanyoni: ## Robotic herdsman demo at Sibanyoni: seed fleet + bound
 	@echo "$(GREEN)Launching robot simulator (Sibanyoni breach scenario). Ensure mqtt-writer + orchestrator are running.$(RESET)"
 	cd tools/simulator && python3 robot_simulator.py --farm sibanyoni --robots 4 --cattle 50 --radius 400 --scenario breach --seed 42
 
+seed-drones: ## Seed 2 herding drones at Sibanyoni (run after seed-robots; stack must be up)
+	@echo "$(CYAN)Seeding herding drones (Sibanyoni)...$(RESET)"
+	cd cloud && docker compose exec -T postgres psql -U livestockguard -d livestockguard < ../scripts/seed_drones.sql
+
+simulate-drones-sibanyoni: ## Herding drones at Sibanyoni (2 drones, 50 cattle, no ground robots)
+	@echo "$(GREEN)Starting drone herdsman simulator (Sibanyoni, contain)...$(RESET)"
+	cd tools/simulator && python3 robot_simulator.py --farm sibanyoni --robots 0 --drones 2 --cattle 50 --radius 400 --scenario contain
+
+simulate-drones-breach: ## Drone herdsman: one cow breaches, a drone deters it (Sibanyoni)
+	@echo "$(YELLOW)Starting drone herdsman BREACH scenario (Sibanyoni)...$(RESET)"
+	cd tools/simulator && python3 robot_simulator.py --farm sibanyoni --robots 0 --drones 2 --cattle 50 --radius 400 --scenario breach --seed 42
+
+simulate-drones-theft: ## Drone herdsman: theft attempt, drone + alert respond (Sibanyoni)
+	@echo "$(YELLOW)Starting drone herdsman THEFT scenario (Sibanyoni)...$(RESET)"
+	cd tools/simulator && python3 robot_simulator.py --farm sibanyoni --robots 0 --drones 2 --cattle 50 --radius 400 --scenario theft --seed 42
+
+simulate-drones-weather: ## Drone herdsman: a gale grounds the drones mid-run (Sibanyoni)
+	@echo "$(YELLOW)Starting drone herdsman WEATHER scenario (Sibanyoni)...$(RESET)"
+	cd tools/simulator && python3 robot_simulator.py --farm sibanyoni --robots 0 --drones 2 --cattle 50 --radius 400 --scenario weather --duration 240 --seed 42
+
+simulate-fleet-sibanyoni: ## Robots AND drones together at Sibanyoni (4 ground robots + 2 drones, 50 cattle)
+	@echo "$(GREEN)Starting mixed fleet simulator (Sibanyoni, 4 robots + 2 drones, contain)...$(RESET)"
+	cd tools/simulator && python3 robot_simulator.py --farm sibanyoni --robots 4 --drones 2 --cattle 50 --radius 400 --scenario contain
+
+simulate-fleet-breach: ## Mixed fleet: one cow breaches, robots push and drones film/deter (Sibanyoni)
+	@echo "$(YELLOW)Starting mixed fleet BREACH scenario (Sibanyoni)...$(RESET)"
+	cd tools/simulator && python3 robot_simulator.py --farm sibanyoni --robots 4 --drones 2 --cattle 50 --radius 400 --scenario breach --seed 42
+
+demo-fleet: ## Mixed fleet demo at Sibanyoni: seed robots + drones, run the breach scenario (stack must be up)
+	@echo "$(CYAN)Mixed fleet demo — seeding robots and drones...$(RESET)"
+	$(MAKE) seed-robots
+	$(MAKE) seed-drones
+	@echo "$(GREEN)Launching mixed fleet simulator. Ensure mqtt-writer + orchestrator are running.$(RESET)"
+	$(MAKE) simulate-fleet-breach
+
+demo-drones: ## Drone herdsman demo at Sibanyoni: seed drones (rovers muted), run the breach scenario (stack must be up)
+	@echo "$(CYAN)Drone herdsman demo — seeding drones, muting ground robots...$(RESET)"
+	$(MAKE) seed-robots
+	$(MAKE) seed-drones
+	cd cloud && docker compose exec -T postgres psql -U livestockguard -d livestockguard < ../scripts/mute_rovers_sibanyoni.sql
+	@echo "$(GREEN)Launching drone simulator (breach scenario). Ensure mqtt-writer + orchestrator are running.$(RESET)"
+	$(MAKE) simulate-drones-breach
+
 simulate-day: ## Simulate full herdsman day at Loch Vaal (12h in 6min)
 	@echo "$(GREEN)Starting herdsman daily routine simulation...$(RESET)"
 	cd tools/simulator && python3 gateway_daily_sim.py --speed 120

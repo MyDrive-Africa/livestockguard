@@ -84,6 +84,11 @@ INSERT INTO herding_robots
      -25.358056, 25.357698, -25.358056, 25.357698, 41, 2.0, '{"audio": true, "presence": true}')
 ON CONFLICT (serial_number) DO NOTHING;
 
+-- Every ground robot carries a 360 camera. Merge into capabilities so re-running the
+-- seed also upgrades rows created before cameras were added.
+UPDATE herding_robots SET capabilities = capabilities || '{"camera": "360"}'::jsonb
+WHERE model <> 'drone' AND NOT (capabilities ? 'camera');
+
 DO $$ BEGIN
     RAISE NOTICE 'Robotic herdsman seed loaded:';
     RAISE NOTICE '  Loch Vaal: 1 circular boundary (200m), 4 herding robots (ROBO-LV-01..04)';
