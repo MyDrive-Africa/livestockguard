@@ -131,7 +131,7 @@ make demo-no-sim        # Backend + dashboard + mobile, no simulators
 
 `make demo` starts **the entire platform** automatically with detailed step-by-step logging:
 1. Docker infrastructure (Postgres, Redis, EMQX, API, MQTT Writer, Alert Engine)
-2. Database migrations (all 12 files)
+2. Database migrations (all files, 001-014)
 3. Seeds database (3 farms, 65 animals, 13 geofences, 2 gateways, 60 BLE tags, 9 beam sensors)
 4. Verifies API health
 5. GPS simulator: Boschhoek Farm (5 animals, binary MQTT, Free State)
@@ -319,6 +319,18 @@ Run `make help` to see all available commands. Full reference:
 | `make simulate-beam` | Beam sensors: Sibanyoni 50ha perimeter, 5 beams, ambient crossings |
 | `make simulate-beam-theft` | Beam crossing burst at the main gate (theft scenario) |
 | `make simulate-beam-offline` | Lay out perimeter beams without a live API (print only) |
+| `make simulate-robots` | Robotic herdsman: 4 ground robots, Loch Vaal, keep the herd inside |
+| `make simulate-robots-breach` | Robots: one cow breaches, nearest robot intercepts |
+| `make simulate-robots-theft` | Robots: theft attempt, robot and alert respond |
+| `make simulate-robots-sibanyoni` | Robots at Sibanyoni, 50 cattle |
+| `make simulate-drones-sibanyoni` | Herding drones only: 2 drones, Sibanyoni, 50 cattle |
+| `make simulate-drones-breach` | Drones: one cow breaches, a drone deters it |
+| `make simulate-drones-theft` | Drones: theft attempt, drone and alert respond |
+| `make simulate-drones-weather` | Drones: a gale grounds the drones mid-run |
+| `make simulate-fleet-sibanyoni` | Mixed fleet: 4 robots + 2 drones together |
+| `make simulate-fleet-breach` | Mixed fleet: breach scenario |
+| `make seed-robots` / `make seed-drones` | Seed robot and drone fleets (stack must be up) |
+| `make demo-robots` / `make demo-drones` / `make demo-fleet` | Seed then run the robot, drone-only or mixed-fleet demo |
 
 ### Dashboard & Mobile
 
@@ -449,6 +461,8 @@ livestockguard/
 │   ├── run-demo-full.sh        # Legacy full demo launcher (3 farms)
 │   ├── seed_data.sql           # Demo farm data (3 farms, 65 animals, devices, geofences)
 │   ├── seed_robots.sql         # Robotic herdsman fleets + boundaries (Loch Vaal, Sibanyoni)
+│   ├── seed_drones.sql         # Herding drones at Sibanyoni (run after seed_robots.sql)
+│   ├── mute_rovers_sibanyoni.sql # Take Sibanyoni ground robots out of the fleet (drone-only demo)
 │   ├── register_ble_tags.py    # Register BLE ear tags via API
 │   └── verify-features.sh     # API feature verification
 │
@@ -456,7 +470,7 @@ livestockguard/
 │   ├── docker-compose.yml      # Infrastructure definition
 │   ├── .env.example            # Environment variable template
 │   ├── config/                 # Firebase credentials (not committed)
-│   ├── migrations/versions/    # SQL schema migrations (001–012)
+│   ├── migrations/versions/    # SQL schema migrations (001–014)
 │   └── services/
 │       ├── api_gateway/        # FastAPI REST + WebSocket (Python)
 │       ├── mqtt_writer/        # MQTT → TimescaleDB bridge (Python)
@@ -675,6 +689,8 @@ Runs automatically on push/PR to `main`:
 | [Herdsman Gateway Spec](docs/HERDSMAN_GATEWAY_SPEC.md) | BLE ear tag architecture, RSSI, cost comparison |
 | [Connectivity Spec](docs/CONNECTIVITY_SPEC.md) | Protocols, fallback, compression, duty cycling |
 | [Deployment Spec](docs/DEPLOYMENT_SPEC.md) | SA compliance (POPIA, ICASA), pricing, go-to-market |
+| [Robotic Herdsman Spec](docs/ROBOTIC_HERDSMAN_SPEC.md) | Herding orchestrator, robot contract, fleet data model |
+| [Drone Herdsman Spec](docs/DRONE_HERDSMAN_SPEC.md) | Drones as a robot body, cameras, docks and power, lean build |
 
 ---
 

@@ -20,6 +20,7 @@ The platform supports two tracking approaches:
 - [Web Dashboard](#web-dashboard)
 - [Mobile App (iOS/Android)](#mobile-app-iosandroid)
 - [BLE Herdsman Gateway System](#ble-herdsman-gateway-system)
+- [Robotic Herdsman (Robots and Drones)](#robotic-herdsman-robots-and-drones)
 - [Simulators](#simulators)
 - [Database Architecture](#database-architecture)
 - [Alert & Notification System](#alert--notification-system)
@@ -566,6 +567,60 @@ distance = 10 ^ ((TxPower - RSSI) / (10 * n))
 
 ---
 
+## Robotic Herdsman (Robots and Drones)
+
+The sensing platform above only observes and notifies a human. The robotic herdsman adds
+**actuation**: when an animal approaches or crosses a boundary, a robot or drone is sent to
+nudge it back using presence and sound (non-contact), as a human herdsman would.
+
+```
+sense (positions, BLE)  ->  containment check  ->  plan  ->  assign robot  ->  command over MQTT
+```
+
+Full designs: [ROBOTIC_HERDSMAN_SPEC.md](ROBOTIC_HERDSMAN_SPEC.md) and
+[DRONE_HERDSMAN_SPEC.md](DRONE_HERDSMAN_SPEC.md).
+
+### Herding Orchestrator (`cloud/services/herding_orchestrator/`)
+
+| Aspect | Detail |
+|--------|--------|
+| Language | Python 3.12, asyncpg, APScheduler, paho-mqtt |
+| Loop | Every 3 s: load fleet, animal positions and boundary; classify each animal SAFE / APPROACHING / BREACHED |
+| Boundaries | Circle (centre + radius), rectangle or polygon, with a warning buffer band |
+| Planner | Prioritised targets with intercept points, nearby animals merged into one job |
+| Assigner | Cheapest eligible robot by travel time and battery. Free robots hold stations on a ring around the herd |
+| Commands | `lg/robot/{serial}/cmd` (JSON, versioned, with a TTL). Telemetry returns on `lg/robot/{serial}/telemetry` and is stored by the MQTT Writer |
+| API | `/api/v1/robots`: fleet, jobs, manual override, STOP ALL |
+
+### Robot bodies
+
+A robot is any body that honours the `cmd` / `telemetry` / `ack` / `event` contract.
+
+| Body | Role | Can push cattle | Camera |
+|------|------|:---:|--------|
+| Wheeled / quadruped / humanoid | Herds, holds the ring | Yes | 360 |
+| Drone | Senses, deters with sound, films, scans BLE tags | No (deter only) | Down |
+
+Drone rules in the assigner: robots that can push are preferred, and a drone takes a job only
+when none is free (flagged `deter_only`). A drone needs 35% battery to take a job (20% for
+robots), is sent home when grounded by weather, and is not placed on the ground ring. Drone
+commands use `deter` and `land_dock`, with an altitude. Drones dock at their home position.
+
+### Cameras
+
+Each robot has a `camera` capability (`360`, `forward` or `down`). The orchestrator sends a
+`record` command with each herding job to a robot that has one. The robot keeps the clip and
+announces it with a `clip` event. Upload and storage are deferred, so the simulator uses
+placeholder URLs.
+
+### Status
+
+Phase 1 (cloud brain, simulator, dashboard and mobile) is built and runs on simulators only.
+No hardware is bought. Docks, clip storage, live video and autonomous flight are deferred
+until there is funding.
+
+---
+
 ## Simulators
 
 Three Python simulators replicate device behaviour without requiring real hardware.
@@ -670,6 +725,22 @@ Both simulators support `--loop` which automatically restarts with random variat
 
 Dedicated simulator for Sibanyoni Farm (50 cattle, North West). Uses the same schedule pattern as the Loch Vaal daily sim but with Sibanyoni coordinates and 50 BLE-tagged cattle in multiple sub-groups.
 
+### 5. Robot and Drone Fleet Simulator (`tools/simulator/robot_simulator.py`)
+
+Simulates herding robots and drones plus a drifting herd, so the orchestrator can run end to end with no hardware.
+
+```bash
+make simulate-robots              # 4 ground robots, Loch Vaal
+make simulate-drones-breach       # 2 drones, one cow breaches (Sibanyoni)
+make simulate-fleet-breach        # 4 robots + 2 drones together (Sibanyoni)
+make simulate-drones-weather      # a gale grounds the drones mid-run
+make demo-fleet                   # seed robots + drones, then run the breach scenario
+```
+
+Options: `--robots N`, `--drones N`, `--scenario contain|breach|theft|night-kraal|weather`, `--seed`.
+Drones sit docked and charging until tasked, fly at 12 m/s on about 27 minutes of battery, and
+land on low battery or wind over 10 m/s. Robots start placeholder clips when told to `record`.
+
 **Dashboard Control:**
 The Gateway page on the web dashboard has a Start/Stop button that spawns simulators directly (via a dev-only Vite plugin). Only works during `npm run dev` — not in production builds.
 
@@ -679,7 +750,7 @@ The Gateway page on the web dashboard has a Start/Stop button that spawns simula
 
 PostgreSQL 16 with TimescaleDB extension for time-series data.
 
-### Schema Overview (12 migrations)
+### Schema Overview (14 migrations)
 
 | Migration | What It Creates |
 |-----------|----------------|
@@ -696,6 +767,8 @@ PostgreSQL 16 with TimescaleDB extension for time-series data.
 | 010_user_farm_assignments | RBAC farm assignments (which user can access which farm) |
 | 011_ble_estimated_position | Per-cow estimated position from BLE sightings |
 | 012_beam_sensors | beam_sensors (fixed perimeter break-beam devices), beam_crossings (hypertable) |
+| 013_herding_robots | herding_robots, herding_jobs, robot_telemetry (hypertable), circle boundary fields on geofences |
+| 014_drone_herdsman | `drone` robot model and `docked` / `airborne` / `grounded_weather` states |
 
 ### Key Tables
 

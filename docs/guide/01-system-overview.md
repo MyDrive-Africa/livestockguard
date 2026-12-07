@@ -12,7 +12,7 @@ South African livestock farmers lose cattle to theft, to animals straying throug
 | **BLE ear tag + herdsman gateway** | Nordic nRF52840 beacon, herdsman's phone or ESP32 | about R50 per tag, one SIM per herd | Phone scans tags and POSTs batches over HTTPS | Whole-herd presence and counting |
 | **Perimeter beam sensors** | Fixed break-beam units at gates and gaps | per-site | REST event when something crosses | Detecting theft at chokepoints |
 
-A fourth capability, the **robotic herdsman**, acts rather than observes: it moves robots to push animals back inside a boundary.
+A fourth capability, the **robotic herdsman**, acts rather than observes: it sends ground robots and drones to push or deter animals back inside a boundary. Drones cannot push, so they deter with sound and presence and film what happens.
 
 All four feed the same alert pipeline, so a farmer sees one consistent stream of alerts regardless of how an event was detected.
 
@@ -130,9 +130,12 @@ flowchart LR
   BND[Boundary<br/>circle / rectangle / polygon] --> ORCH
   ORCH -->|containment check| PLAN[Planner<br/>priority + intercept point]
   PLAN --> ASSIGN[Assigner<br/>cheapest eligible robot]
-  ASSIGN -->|lg/robot/serial/cmd| ROBOT[Robot]
+  ASSIGN -->|lg/robot/serial/cmd| ROBOT[Robot or drone]
+  ASSIGN -->|record| ROBOT
   ROBOT -->|lg/robot/serial/telemetry| WRITER[MQTT Writer] --> PG[(robot_telemetry)]
 ```
+
+Robots that can push are preferred. A drone takes a job only when no robot is free, and it is flagged deter-only. Each job also sends a `record` command to a robot with a camera. See [DRONE_HERDSMAN_SPEC](../DRONE_HERDSMAN_SPEC.md).
 
 ## 1.5 Users and roles
 
