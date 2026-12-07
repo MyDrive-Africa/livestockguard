@@ -136,7 +136,7 @@ export interface Robot {
   farm_id: string;
   serial_number: string;
   name: string;
-  model: string;                 // 'wheeled' | 'quadruped' | 'humanoid'
+  model: string;                 // 'wheeled' | 'quadruped' | 'humanoid' | 'drone'
   status: string;                // idle | patrolling | enroute | shepherding | charging | fault | offline
   last_latitude?: number;
   last_longitude?: number;

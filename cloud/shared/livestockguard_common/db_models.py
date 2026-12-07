@@ -382,7 +382,7 @@ class HerdingRobot(Base):
     A small fleet (typically 4 per farm) keeps cattle inside their boundary by
     driving to a straying animal and nudging it back with presence and sound
     (non-contact), the way a human herdsman would. Body-agnostic: the model may
-    be humanoid, wheeled, or quadruped — the orchestrator only needs mobility,
+    be humanoid, wheeled, quadruped or a drone — the orchestrator only needs mobility,
     presence, and a speaker.
     """
     __tablename__ = "herding_robots"

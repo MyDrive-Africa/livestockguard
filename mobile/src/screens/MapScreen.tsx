@@ -34,8 +34,9 @@ interface Geofence {
 
 /** Marker tint by robot status — active states are pink, idle purple, muted greys. */
 function robotTint(status?: string): string {
-  if (status === 'charging') return '#c4b5fd';
-  if (status === 'fault' || status === 'offline') return '#9ca3af';
+  if (status === 'charging' || status === 'docked') return '#c4b5fd';
+  if (status === 'airborne') return '#38bdf8';
+  if (status === 'fault' || status === 'offline' || status === 'grounded_weather') return '#9ca3af';
   if (status === 'shepherding' || status === 'enroute') return '#db2777';
   return '#a855f7';
 }
@@ -529,7 +530,7 @@ export default function MapScreen() {
                 { backgroundColor: robotTint(r.status) },
                 selectedRobot === r.serial_number && styles.robotPinSelected,
               ]}>
-                <Text style={styles.robotEmoji}>🤖</Text>
+                <Text style={styles.robotEmoji}>{r.model === 'drone' ? '🚁' : '🤖'}</Text>
               </View>
               <View style={styles.robotLabel}>
                 <Text style={styles.robotLabelText}>{r.name} · {r.battery_pct ?? '?'}%</Text>

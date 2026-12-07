@@ -10,6 +10,14 @@ Strategy (greedy, cost-based — good enough for a 4-robot fleet):
     with a mild penalty for low battery.
   - A robot below MIN_BATTERY_FOR_JOB_PCT is not eligible (it should charge).
   - Robots not assigned a job are told to PATROL (or return home to charge if low).
+Drones (model == 'drone') follow the same flow with three differences, because they
+sense and deter but cannot push cattle (see docs/DRONE_HERDSMAN_SPEC.md):
+  - Robots that can push are preferred for every job; a drone takes a job only when
+    no pushing robot is free, and the assignment is flagged ``deter_only``.
+  - A drone needs a higher battery reserve (``drone_min_battery_pct``) so it can
+    fly back to its dock.
+  - A drone that reports ``grounded_weather`` is sent home and never given a job.
+  - Drones are not placed on the surround ring; they patrol overhead instead.
 
 This keeps at least the most urgent breaches covered first, and never double-books
 a robot within a single planning pass.
@@ -35,6 +43,14 @@ class RobotState:
     battery_pct: int
     max_speed_mps: float = 2.0
     status: str = "idle"
+    model: str = "wheeled"           # 'wheeled' | 'quadruped' | 'humanoid' | 'drone'
+    can_push: bool = True            # False for drones: presence and sound only
+    camera: str | None = None        # None, 'forward', '360' or 'down' (drones)
+
+    @property
+    def is_drone(self) -> bool:
+        """True for aerial robots."""
+        return self.model == "drone"
 
 
 @dataclass
@@ -46,6 +62,9 @@ class Assignment:
     action: str                      # 'shepherd' | 'intercept' | 'formation' | 'patrol' | 'return_home'
     target: HerdingTarget | None = None
     station: tuple[float, float] | None = None  # (lat, lon) for 'formation'
+    is_drone: bool = False
+    deter_only: bool = False         # a drone covering a job it cannot physically push
+    record: bool = False             # film the job (robot has a camera and is on a target)
 
 
 def _eta_seconds(robot: RobotState, lat: float, lon: float) -> float:
@@ -59,6 +78,7 @@ def assign(
     robots: list[RobotState],
     targets: list[HerdingTarget],
     min_battery_for_job_pct: int = 20,
+    drone_min_battery_pct: int = 35,
 ) -> list[Assignment]:
     """Assign robots to the highest-priority targets they can reach.
 
@@ -66,36 +86,51 @@ def assign(
         robots: Current fleet snapshot.
         targets: Prioritised herding targets (highest priority first).
         min_battery_for_job_pct: Robots below this are routed home to charge.
+        drone_min_battery_pct: Same, for drones, which must keep enough charge to
+            fly back to the dock.
 
     Returns:
         One Assignment per robot. Unused robots get 'patrol' (or 'return_home'
-        if their battery is too low for a job).
+        if their battery is too low for a job, or a drone is grounded by weather).
     """
     assignments: list[Assignment] = []
-    available = {r.robot_id: r for r in robots if r.battery_pct >= min_battery_for_job_pct}
+    available: dict[str, RobotState] = {}
 
-    # Low-battery robots: send home to charge, remove from the pool.
     for r in robots:
-        if r.battery_pct < min_battery_for_job_pct:
-            assignments.append(Assignment(r.robot_id, r.serial, "return_home"))
+        floor = drone_min_battery_pct if r.is_drone else min_battery_for_job_pct
+        grounded = r.is_drone and r.status == "grounded_weather"
+        if grounded or r.battery_pct < floor:
+            # Charge (or shelter) instead of working. Drones land at their dock.
+            assignments.append(
+                Assignment(r.robot_id, r.serial, "return_home", is_drone=r.is_drone)
+            )
+        else:
+            available[r.robot_id] = r
 
     for target in sorted(targets, key=lambda t: t.priority, reverse=True):
         if not available:
             break  # no more free robots; remaining targets wait for the next loop
+        # Prefer robots that can physically push; drones are the fallback.
+        pool = {rid: r for rid, r in available.items() if r.can_push} or available
         best_id = min(
-            available,
-            key=lambda rid: _eta_seconds(available[rid], target.intercept_lat, target.intercept_lon)
-            + (100 - available[rid].battery_pct) * 0.2,  # mild low-battery penalty
+            pool,
+            key=lambda rid: _eta_seconds(pool[rid], target.intercept_lat, target.intercept_lon)
+            + (100 - pool[rid].battery_pct) * 0.2,  # mild low-battery penalty
         )
         robot = available.pop(best_id)
         assignments.append(
-            Assignment(robot.robot_id, robot.serial, target.job_type, target=target)
+            Assignment(
+                robot.robot_id, robot.serial, target.job_type, target=target,
+                is_drone=robot.is_drone, deter_only=not robot.can_push,
+                record=robot.camera is not None,
+            )
         )
 
     # Any still-available robots patrol.
     for robot in available.values():
-        assignments.append(Assignment(robot.robot_id, robot.serial, "patrol"))
-
+        assignments.append(
+            Assignment(robot.robot_id, robot.serial, "patrol", is_drone=robot.is_drone)
+        )
     return assignments
 
 
@@ -123,7 +158,11 @@ def assign_stations(
         The assignments with patrolling robots given a station.
     """
     by_id = {r.robot_id: r for r in robots}
-    free = [a for a in assignments if a.action == "patrol" and a.robot_id in by_id]
+    # Drones patrol overhead rather than holding a ground station.
+    free = [
+        a for a in assignments
+        if a.action == "patrol" and a.robot_id in by_id and not a.is_drone
+    ]
     if not free or len(stations) < len(free):
         return assignments
 

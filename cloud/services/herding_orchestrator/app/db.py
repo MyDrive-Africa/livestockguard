@@ -11,6 +11,7 @@ and the pieces can be tested/mocked independently.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -45,7 +46,7 @@ async def load_fleet(pool: asyncpg.Pool, farm_id: str) -> list[RobotState]:
         """
         SELECT id, serial_number, last_latitude, last_longitude,
                COALESCE(battery_pct, 100) AS battery_pct,
-               max_speed_mps, status
+               max_speed_mps, status, model, capabilities
         FROM herding_robots
         WHERE farm_id = $1 AND status <> 'fault'
         """,
@@ -53,6 +54,14 @@ async def load_fleet(pool: asyncpg.Pool, farm_id: str) -> list[RobotState]:
     )
     fleet: list[RobotState] = []
     for r in rows:
+        caps = r["capabilities"]
+        if isinstance(caps, str):  # asyncpg returns JSONB as text unless a codec is set
+            try:
+                caps = json.loads(caps)
+            except ValueError:
+                caps = {}
+        caps = caps or {}
+        model = r["model"] or "wheeled"
         if r["last_latitude"] is None or r["last_longitude"] is None:
             continue  # robot hasn't reported a position yet
         fleet.append(
@@ -64,9 +73,26 @@ async def load_fleet(pool: asyncpg.Pool, farm_id: str) -> list[RobotState]:
                 battery_pct=r["battery_pct"],
                 max_speed_mps=r["max_speed_mps"] or 2.0,
                 status=r["status"],
+                model=model,
+                # Drones default to "cannot push"; everything else defaults to "can".
+                can_push=bool(caps.get("can_push", model != "drone")),
+                camera=_camera_view(caps.get("camera"), model),
             )
         )
     return fleet
+
+
+def _camera_view(value, model: str) -> str | None:
+    """Normalise the ``camera`` capability to None, 'forward', '360' or 'down'.
+
+    A string is taken as the view. ``true`` means a default view for the body type.
+    Anything falsy or missing means the robot cannot film.
+    """
+    if isinstance(value, str) and value:
+        return value
+    if value is True:
+        return "down" if model == "drone" else "forward"
+    return None
 
 
 async def load_recent_animals(pool: asyncpg.Pool, farm_id: str) -> list[AnimalState]:
@@ -180,7 +206,10 @@ def _ring_from_geojson(geojson: str | None) -> list[tuple[float, float]] | None:
     return [(pt[1], pt[0]) for pt in geom["coordinates"][0]]
 
 
-async def persist_job(pool: asyncpg.Pool, farm_id: str, robot_id: str, action: str, target) -> None:
+async def persist_job(
+    pool: asyncpg.Pool, farm_id: str, robot_id: str, action: str, target,
+    deter_only: bool = False,
+) -> None:
     """Insert a herding_jobs row for an assigned job and link it to the robot.
 
     ``target`` is a planner.HerdingTarget or None (for patrol/return_home).
@@ -192,6 +221,8 @@ async def persist_job(pool: asyncpg.Pool, farm_id: str, robot_id: str, action: s
     t_lon = getattr(target, "intercept_lon", None) if target else None
     priority = getattr(target, "priority", 0) if target else 0
     reason = getattr(target, "reason", action) if target else action
+    if deter_only:
+        reason = f"{reason} (deter only, drone)"[:255]
 
     job_id = await pool.fetchval(
         """

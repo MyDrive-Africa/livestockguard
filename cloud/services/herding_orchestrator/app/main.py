@@ -115,11 +115,13 @@ async def _run_farm(farm_id: str) -> None:
 
     # 4. ASSIGN robots to targets.
     assignments = assign(
-        fleet, targets, min_battery_for_job_pct=config.MIN_BATTERY_FOR_JOB_PCT
+        fleet, targets,
+        min_battery_for_job_pct=config.MIN_BATTERY_FOR_JOB_PCT,
+        drone_min_battery_pct=config.DRONE_MIN_BATTERY_PCT,
     )
     # 4b. SURROUND: robots without a job hold stations around the herd.
     if config.FORMATION_ENABLED:
-        free = sum(1 for a in assignments if a.action == "patrol")
+        free = sum(1 for a in assignments if a.action == "patrol" and not a.is_drone)
         formation = plan_formation(
             animals, results, free,
             standoff_m=config.FORMATION_STANDOFF_M,
@@ -138,7 +140,9 @@ async def _run_farm(farm_id: str) -> None:
         _bridge.send(a)
         if a.action in ("shepherd", "intercept"):
             try:
-                await db.persist_job(_pool, farm_id, a.robot_id, a.action, a.target)
+                await db.persist_job(
+                    _pool, farm_id, a.robot_id, a.action, a.target, deter_only=a.deter_only
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.error("Failed to persist job for robot %s: %s", a.serial, exc)
 

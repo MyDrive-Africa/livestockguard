@@ -47,6 +47,13 @@ MAX_BLE_AGE_SEC = float(os.getenv("HERDING_MAX_BLE_AGE_SEC", "900"))
 # Don't send a robot below this battery to a new job; route it home to charge.
 MIN_BATTERY_FOR_JOB_PCT = int(os.getenv("HERDING_MIN_BATTERY_FOR_JOB_PCT", "20"))
 
+# Drones must keep enough charge to fly back to the dock, so they stop taking jobs sooner.
+DRONE_MIN_BATTERY_PCT = int(os.getenv("HERDING_DRONE_MIN_BATTERY_PCT", "35"))
+# Cruise height for drone commands (metres above ground). Kept well above cattle
+# so the drone does not stress the herd; the drone enforces its own safety floor.
+DRONE_ALT_M = float(os.getenv("HERDING_DRONE_ALT_M", "30"))
+# Length of the clip a robot records when it takes a herding job (seconds).
+RECORD_CLIP_SEC = int(os.getenv("HERDING_RECORD_CLIP_SEC", "30"))
 # Merge targets closer than this into a single shepherding job (one robot, cluster).
 CLUSTER_MERGE_RADIUS_M = float(os.getenv("HERDING_CLUSTER_MERGE_RADIUS_M", "40"))
 

@@ -54,7 +54,7 @@ MANUAL_HOLD_KEY = os.environ.get("HERDING_MANUAL_HOLD_KEY", "herding:manual:{ser
 # formation before it rejoins on its own. Stop holds until Patrol.
 MANUAL_HOLD_SEC = int(os.environ.get("HERDING_MANUAL_HOLD_SEC", "1800"))
 
-VALID_MODELS = {"humanoid", "wheeled", "quadruped"}
+VALID_MODELS = {"humanoid", "wheeled", "quadruped", "drone"}
 # Manual override commands an operator may issue.
 VALID_COMMANDS = {"move_to", "return_home", "stop", "patrol", "shepherd"}
 

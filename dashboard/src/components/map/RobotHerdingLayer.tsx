@@ -51,8 +51,9 @@ function circleRing(centerLat: number, centerLon: number, radiusM: number, point
 
 /** Marker colour by status — charging/fault/offline are muted. */
 function robotTint(status?: string): { fill: string; edge: string } {
-  if (status === 'charging') return { fill: '#c4b5fd', edge: '#8b5cf6' };
-  if (status === 'fault' || status === 'offline') return { fill: '#9ca3af', edge: '#6b7280' };
+  if (status === 'charging' || status === 'docked') return { fill: '#c4b5fd', edge: '#8b5cf6' };
+  if (status === 'airborne') return { fill: '#7dd3fc', edge: '#0284c7' };
+  if (status === 'fault' || status === 'offline' || status === 'grounded_weather') return { fill: '#9ca3af', edge: '#6b7280' };
   if (status === 'shepherding' || status === 'enroute') return { fill: '#f472b6', edge: '#db2777' };
   return { fill: ROBOT_FILL, edge: ROBOT_EDGE };
 }
@@ -145,13 +146,13 @@ export function RobotHerdingLayer({ map, ready, farmId, showRobots, showBoundary
     }
 
     // Merge REST fleet with live telemetry (live wins on position/state).
-    const merged = new Map<string, { lat: number; lon: number; heading: number; status?: string; name: string; battery?: number }>();
+    const merged = new Map<string, { lat: number; lon: number; heading: number; status?: string; name: string; battery?: number; model?: string }>();
     (fleet ?? []).forEach((r: Robot) => {
       if (r.last_latitude != null && r.last_longitude != null) {
         merged.set(r.serial_number, {
           lat: r.last_latitude, lon: r.last_longitude,
           heading: r.heading_deg ?? 0, status: r.status, name: r.name,
-          battery: r.battery_pct ?? undefined,
+          battery: r.battery_pct ?? undefined, model: r.model,
         });
       }
     });
@@ -163,6 +164,7 @@ export function RobotHerdingLayer({ map, ready, farmId, showRobots, showBoundary
         status: live.state ?? existing?.status,
         name: existing?.name ?? serial,
         battery: live.batteryLevel ?? existing?.battery,
+        model: existing?.model,
       });
     });
 
@@ -185,7 +187,7 @@ export function RobotHerdingLayer({ map, ready, farmId, showRobots, showBoundary
         }
         return;
       }
-      const el = buildRobotElement(serial, r.name, r.heading, r.status, r.battery);
+      const el = buildRobotElement(serial, r.name, r.heading, r.status, r.battery, r.model);
       const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
         .setLngLat([r.lon, r.lat])
         .addTo(map);
@@ -212,7 +214,7 @@ export function RobotHerdingLayer({ map, ready, farmId, showRobots, showBoundary
  * label stays upright.
  */
 function buildRobotElement(
-  serial: string, name: string, heading: number, status?: string, battery?: number,
+  serial: string, name: string, heading: number, status?: string, battery?: number, model?: string,
 ): HTMLDivElement {
   const tint = robotTint(status);
   const outer = document.createElement('div');
@@ -235,7 +237,7 @@ function buildRobotElement(
   badge.style.alignItems = 'center';
   badge.style.justifyContent = 'center';
   badge.style.fontSize = '14px';
-  badge.textContent = '🤖';
+  badge.textContent = model === 'drone' ? '🚁' : '🤖';
 
   // Heading arrow — rotates independently of the label.
   const arrow = document.createElement('div');
