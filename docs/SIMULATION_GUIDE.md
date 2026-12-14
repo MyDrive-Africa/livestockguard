@@ -74,6 +74,27 @@ The Sibanyoni simulator models realistic cattle behaviour:
 - **Stragglers**: Some cows move slower and lag behind
 - **Personality**: Each cow has individual wander factor and speed
 - **Property boundary**: Soft-bounce keeps cattle within the 50-hectare farm
+- **Day type**: Each simulated day is a *walk* day or a *stay* day (see below)
+
+### Day Types (walk vs stay)
+
+The Sibanyoni simulator runs one of two kinds of day. This matters for the robot boundary
+(a 400 m circle around the kraal, with a 20 m warning buffer).
+
+| Day type | What happens | Cattle vs robot boundary |
+|----------|--------------|--------------------------|
+| `walk` | The herdsman walks the herd out of the main gate along the road to communal grazing (one of 4 areas, picked at random). | Cattle leave the boundary. Seen up to about 3.5 km from the kraal. |
+| `stay` | The herdsman stays on the farm. The herd grazes the home pasture around the kraal, then returns to the troughs and kraal. | Cattle stay inside the 50 ha farm and the robot boundary. A hard limit of 330 m from the kraal applies, and grazing is pulled back past about 175 m. |
+
+On a `stay` day the `to_gate`, `exit_road`, `return_road` and `enter_gate` phases keep the herd on the farm.
+The 06:00 feeding, 12:00 rest and kraal phases are the same on both day types.
+
+`--day-type auto` (the default) picks `walk` or `stay` at random for each day, with a
+`--walk-chance` probability of `walk` (default 0.5). In `--loop` mode each new day is picked again.
+The `theft` and `breach` scenarios override cow movement and work on either day type.
+
+The herdsman's phone only detects tags within 100 m, so on `stay` days cattle grazing further out
+are not seen by the gateway and the dashboard may show fewer animals.
 
 ### Daily Schedule
 
@@ -99,7 +120,7 @@ The Sibanyoni simulator models realistic cattle behaviour:
 
 | Command | Description |
 |---------|-------------|
-| `make simulate-day-sibanyoni` | Normal day, 50 cattle, 12h in ~6 min |
+| `make simulate-day-sibanyoni` | Normal day, 50 cattle, 12h in ~6 min. Walk or stay day picked at random |
 | `make simulate-day-sibanyoni-theft` | Theft scenario (2 cows stolen at 10am) |
 | `make simulate-day-sibanyoni-breach` | Geofence breach (cow wanders out at 11am) |
 
@@ -128,7 +149,61 @@ python3 sibanyoni_daily_sim.py --speed 360 --scenario theft
 
 # Geofence breach scenario
 python3 sibanyoni_daily_sim.py --speed 360 --scenario breach
+
+# Force a stay-at-home day (cattle stay inside the farm and robot boundary)
+python3 sibanyoni_daily_sim.py --day-type stay
+
+# Force a walk day (herdsman takes the herd to communal grazing)
+python3 sibanyoni_daily_sim.py --day-type walk
+
+# Continuous random days, 30% of them walk days
+python3 sibanyoni_daily_sim.py --loop --day-type auto --walk-chance 0.3
 ```
+
+### `sibanyoni_daily_sim.py` Options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--api-url` | `http://localhost:8000` | API Gateway base URL |
+| `--gateway-serial` | `GW-SB-001` | Gateway (herdsman phone) serial |
+| `--animals` | 50 | Number of BLE-tagged cattle (max 50) |
+| `--speed` | 120 | Time multiplier (120 = 12h in about 6 min, 360 = 12h in about 2 min) |
+| `--scenario` | `normal` | `normal`, `theft` (2 cows stolen at 10:00) or `breach` (1 cow leaves at 11:00) |
+| `--day-type` | `auto` | `auto`, `walk` or `stay` (see Day Types) |
+| `--walk-chance` | 0.5 | Chance of a walk day when `--day-type auto` |
+| `--offline` | off | No API calls, print only |
+| `--scan-interval` | 5 | Real seconds per tick |
+| `--report-interval` | 20 | Real seconds between API batches |
+| `--kraal-open` | 6.0 | Hour the kraal gate opens |
+| `--exit-time` | 7.0 | Hour the herd leaves by the main gate (walk days) |
+| `--return-time` | 16.0 | Hour the herd starts returning |
+| `--settle-time` | 17.5 | Hour the herd is settled in the kraal |
+| `--loop` | off | Repeat with random variation, never stops |
+
+### Robot and Drone Fleet Simulator (`robot_simulator.py`)
+
+Simulates herding robots and drones plus a local herd over MQTT, so the Herding Orchestrator
+can run with no hardware. The stack must be up, and the fleet and boundary seeded
+(`scripts/seed_robots.sql`, or the `demo-*` make targets).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--broker` / `--port` | `localhost` / 1883 | MQTT broker |
+| `--farm` | `lochvaal` | Farm preset (`lochvaal`, `sibanyoni`, `boschhoek`) |
+| `--robots` | 4 | Ground robots |
+| `--drones` | 0 | Drones (docked until tasked) |
+| `--cattle` | 10 | Simulated cattle |
+| `--radius` | 200 | Circular boundary radius in metres (use 400 for Sibanyoni) |
+| `--scenario` | `contain` | `contain`, `breach`, `theft`, `night-kraal`, `weather` |
+| `--duration` | 180 | Run time in seconds |
+| `--tick` | 1.0 | Simulation tick in seconds |
+| `--seed` | none | Fixed seed for repeatable runs |
+
+Make targets: `make simulate-robots`, `simulate-robots-sibanyoni`, `simulate-drones-breach`,
+`simulate-drones-weather`, `simulate-fleet-breach`, `demo-fleet`. Run `make help` for the full list.
+
+In this simulator the herd stays inside the boundary unless the scenario sends a cow out.
+To see robots with the daily BLE herd, run `sibanyoni_daily_sim.py` alongside the orchestrator.
 
 ### Loch Vaal Plot 30 (Gauteng) — BLE Gateway
 

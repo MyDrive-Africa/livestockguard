@@ -102,6 +102,13 @@ GRAZING_AREAS = [
     },
 ]
 
+# Stay-home days: cattle graze inside the 50 ha farm and inside the robot boundary.
+# Robot boundary = 400 m circle around the kraal (20 m warning buffer), so cattle
+# are held well inside it. The graze pull-back and the hard limit are both measured
+# from the kraal centre.
+ROBOT_BOUNDARY_RADIUS_M = 400
+HOME_GRAZE_SPREAD_M = 250     # graze() pulls cattle back past 0.7 x this (175 m)
+HOME_HARD_LIMIT_M = 330       # no cow may ever be further than this from the kraal
 # BLE parameters
 BLE_TX_POWER = -59
 BLE_PATH_LOSS_N = 2.2
@@ -282,6 +289,18 @@ def clamp_to_property(cow: Cow):
     return clamped
 
 
+def clamp_to_home_radius(cow: Cow, centre=KRAAL_CENTER, limit_m=HOME_HARD_LIMIT_M):
+    """Stay-home days: pull a cow back inside the robot boundary if it strays."""
+    dx = (cow.lon - centre[1]) * 111320.0 * math.cos(math.radians(centre[0]))
+    dy = (cow.lat - centre[0]) * 111320.0
+    d = math.sqrt(dx * dx + dy * dy)
+    if d > limit_m:
+        k = (limit_m - 5) / d
+        cow.lat = centre[0] + (cow.lat - centre[0]) * k
+        cow.lon = centre[1] + (cow.lon - centre[1]) * k
+        cow._heading_inertia = (math.degrees(math.atan2(-dx, -dy))) % 360
+
+
 def is_on_property(lat: float, lon: float) -> bool:
     """Check if a position is within farm boundary."""
     return (PROPERTY_BOUNDS['min_lat'] <= lat <= PROPERTY_BOUNDS['max_lat'] and
@@ -410,11 +429,18 @@ def send_batch(api_url, gateway_serial, herdsman, sightings, session_id=None):
 @click.option('--return-time', default=16.0, help='Hour cattle start returning (16.0=16:00)')
 @click.option('--settle-time', default=17.5, help='Hour cattle settled in kraal (17.5=17:30)')
 @click.option('--loop', is_flag=True, help='Repeat simulation continuously with random variation')
+@click.option('--day-type', default='auto', type=click.Choice(['auto', 'walk', 'stay']),
+              help='walk = herdsman walks cattle to communal grazing (may leave the robot boundary); '
+                   'stay = cattle graze inside the 50 ha farm and the robot boundary; '
+                   'auto = random per day')
+@click.option('--walk-chance', default=0.5, type=float, help='Chance of a walk day when --day-type auto')
 def main(api_url, gateway_serial, animals, speed, scenario, offline,
-         scan_interval, report_interval, kraal_open, exit_time, return_time, settle_time, loop):
+         scan_interval, report_interval, kraal_open, exit_time, return_time, settle_time, loop,
+         day_type, walk_chance):
     """Simulate a realistic herdsman day at Sibanyoni Farm (North West)."""
 
     animals = min(animals, len(REGISTERED_MACS))
+    original_day_type = day_type
 
     print(f"LivestockGuard — Sibanyoni Farm Daily Simulator")
     print(f"{'═' * 60}")
@@ -425,6 +451,11 @@ def main(api_url, gateway_serial, animals, speed, scenario, offline,
     print(f"Herdsman:    Sibanyoni Herdsman")
     print(f"Cattle:      {animals}")
     print(f"Scenario:    {scenario}")
+    if day_type == 'auto':
+        day_type = 'walk' if random.random() < walk_chance else 'stay'
+    stay_home = day_type == 'stay'
+    print(f"Day type:    {day_type} " + ("(cattle stay inside farm + robot boundary)" if stay_home
+                                       else "(herdsman walks cattle to communal grazing)"))
     print(f"Schedule:    Kraal open {kraal_open:.1f}h, Exit {exit_time:.1f}h, Return {return_time:.1f}h, Settle {settle_time:.1f}h")
     print(f"Speed:       {speed}x")
     print(f"API:         {'OFFLINE' if offline else api_url}")
@@ -446,6 +477,11 @@ def main(api_url, gateway_serial, animals, speed, scenario, offline,
     grazing_center = todays_grazing['center']
     return_waypoints = list(reversed(grazing_waypoints)) + [GATE_POSITION]
 
+    if stay_home:
+        grazing_center = KRAAL_CENTER
+        grazing_waypoints = []
+        return_waypoints = []
+        todays_grazing = {'name': 'Home pasture (inside robot boundary)'}
     print(f"  Grazing:   {todays_grazing['name']}")
     print(f"  Route:     {len(grazing_waypoints)} waypoints (following roads)")
     print(f"  Overnight: Kraal\n")
@@ -520,6 +556,18 @@ def main(api_url, gateway_serial, animals, speed, scenario, offline,
                         0.4, sim_dt)
                 herdsman.move_towards(FEEDING_AREA[0], FEEDING_AREA[1], 0.8, sim_dt)
 
+            elif stay_home and phase_key in ('to_gate', 'exit_road'):
+                for cow in cows:
+                    cow.move_towards(KRAAL_CENTER[0] + random.uniform(-0.0012, 0.0012),
+                                     KRAAL_CENTER[1] + random.uniform(-0.0012, 0.0012),
+                                     0.5, sim_dt)
+                herdsman.move_towards(KRAAL_CENTER[0], KRAAL_CENTER[1], 0.8, sim_dt)
+            elif stay_home and phase_key in ('return_road', 'enter_gate'):
+                for cow in cows:
+                    cow.move_towards(FEEDING_AREA[0] + random.uniform(-0.0003, 0.0003),
+                                     FEEDING_AREA[1] + random.uniform(-0.0003, 0.0003),
+                                     0.6, sim_dt)
+                herdsman.move_towards(FEEDING_AREA[0], FEEDING_AREA[1], 0.8, sim_dt)
             elif phase_key == 'to_gate':
                 for cow in cows:
                     cow.move_towards(GATE_POSITION[0], GATE_POSITION[1], 0.7, sim_dt)
@@ -542,7 +590,10 @@ def main(api_url, gateway_serial, animals, speed, scenario, offline,
                 herdsman.lon += random.gauss(0, 0.00002)
                 herdsman.speed_kmh = random.uniform(0.5, 2.0)
                 for cow in cows:
-                    cow.graze(sim_dt)
+                    if stay_home:
+                        cow.graze(sim_dt, KRAAL_CENTER[0], KRAAL_CENTER[1], HOME_GRAZE_SPREAD_M)
+                    else:
+                        cow.graze(sim_dt)
 
             elif phase_key == 'rest':
                 herdsman.speed_kmh = 0
@@ -578,6 +629,10 @@ def main(api_url, gateway_serial, animals, speed, scenario, offline,
                 for cow in cows:
                     cow.move_towards(KRAAL_CENTER[0], KRAAL_CENTER[1], 0.6, sim_dt)
                 herdsman.move_towards(KRAAL_CENTER[0], KRAAL_CENTER[1], 0.8, sim_dt)
+
+            if stay_home:
+                for cow in cows:
+                    clamp_to_home_radius(cow)
 
             # ── Scenario overrides ──
             if scenario == 'theft' and sim_hour >= 10.0:
@@ -665,7 +720,8 @@ def main(api_url, gateway_serial, animals, speed, scenario, offline,
                speed=speed, scenario='normal', offline=offline,
                scan_interval=scan_interval, report_interval=report_interval,
                kraal_open=kraal_open, exit_time=exit_time,
-               return_time=return_time, settle_time=settle_time, loop=True)
+               return_time=return_time, settle_time=settle_time, loop=True,
+               day_type=original_day_type, walk_chance=walk_chance)
 
 
 if __name__ == '__main__':
